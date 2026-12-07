@@ -12,6 +12,7 @@ mod studio;
 mod translate;
 mod tray;
 mod vmic;
+mod voice;
 
 use calendar::{Calendar, CalendarInfo};
 use engine::{Engine, EngineState, Status};
@@ -239,7 +240,12 @@ fn update_settings(app: AppHandle, patch: serde_json::Value) -> Reply<Settings> 
         || before.engine != saved.engine
         || before.quality != saved.quality
         || before.threads != saved.threads
-        || before.audio_priority != saved.audio_priority;
+        || before.audio_priority != saved.audio_priority
+        // The gate attaches to a live session, so a change rebuilds it. Hush already restarts for a
+        // device or engine change, so a short gap here is expected behaviour.
+        || before.voice_mode != saved.voice_mode
+        || before.voice_depth_db != saved.voice_depth_db
+        || before.voice_hold_ms != saved.voice_hold_ms;
     if before.listen != saved.listen
         || before.listen_clean != saved.listen_clean
         || before.listen_voice != saved.listen_voice

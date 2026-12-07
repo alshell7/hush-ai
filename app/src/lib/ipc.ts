@@ -8,6 +8,8 @@ export type EngineStatus = "off" | "starting" | "on" | "error";
 export type VmicState = "ready" | "install" | "download" | "unsupported";
 export type Platform = "macos" | "windows" | "linux" | string;
 
+export type VoiceMode = "off" | "duck" | "mute";
+
 export interface Settings {
   onboarded: boolean;
   /** The NVIDIA license of the RE-USE weights is accepted. */
@@ -21,6 +23,10 @@ export interface Settings {
   audioPriority: boolean;
   checkUpdates: boolean;
   trayHintShown: boolean;
+  /** Only my voice: what happens to the room while the talker is not speaking. */
+  voiceMode: VoiceMode;
+  voiceDepthDb: number;
+  voiceHoldMs: number;
 }
 
 export interface EngineState {
@@ -148,6 +154,9 @@ const sim = {
     listenClean: "full",
     listenVoice: "voiceOver",
     listenOutput: null,
+    voiceMode: "off",
+    voiceDepthDb: 20,
+    voiceHoldMs: 800,
     talkMode: "both",
     overlay: "notch",
     hideFromCapture: false,

@@ -1,6 +1,7 @@
 //! Live microphone-to-speaker monitoring. All allocation and inference is outside callbacks.
 use super::audio_io::{devices, Message, Selection, Sender, Settings};
 use crate::translate::Tap;
+use crate::voice::LevelGate;
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream};
 use eyre::{bail, ensure, Result, WrapErr};
@@ -149,6 +150,7 @@ fn output_stream<T: SizedSample + FromSample<f32>>(
     config: &cpal::StreamConfig,
     mut output: LiveOutput,
     mut translate: Option<Tap>,
+    mut gate: Option<LevelGate>,
     stopping: Arc<StopSignal>,
     faded: Arc<AtomicBool>,
 ) -> Result<Stream> {
@@ -166,6 +168,9 @@ fn output_stream<T: SizedSample + FromSample<f32>>(
                 output.read(&mut scratch[..count]);
                 if let Some(tap) = translate.as_mut() {
                     tap.apply(&mut scratch[..count]);
+                }
+                if let Some(gate) = gate.as_mut() {
+                    gate.apply(&mut scratch[..count]);
                 }
                 let mut frames = block.chunks_exact_mut(channels);
                 for (frame, sample) in frames.by_ref().zip(&scratch[..count]) {
@@ -203,6 +208,7 @@ fn virtual_mic_feeder(
     mic: VirtualMic,
     mut output: LiveOutput,
     mut translate: Option<Tap>,
+    mut gate: Option<LevelGate>,
     stopping: Arc<StopSignal>,
     faded: Arc<AtomicBool>,
 ) -> Result<Feeder> {
@@ -212,6 +218,9 @@ fn virtual_mic_feeder(
         output.read(block);
         if let Some(tap) = translate.as_mut() {
             tap.apply(block);
+        }
+        if let Some(gate) = gate.as_mut() {
+            gate.apply(block);
         }
         for sample in block.iter_mut() {
             if stopping.is_stopping() {
@@ -337,6 +346,14 @@ fn start_streams(
     if let Some(tap) = &translate {
         tap.rate.store(rates.output, Ordering::Release);
     }
+    // Only my voice: a downward expander on the output. None when off, so the audio path is
+    // unchanged for everyone who leaves it off.
+    let gate = LevelGate::new(
+        settings.voice_mode,
+        settings.voice_depth_db,
+        settings.voice_hold_ms,
+        rates.output,
+    );
     macro_rules! build_input {
         ($t:ty) => {
             input_stream::<$t>(&input_device, &input_config, input, stopping.clone())?
@@ -364,6 +381,7 @@ fn start_streams(
             format,
             output,
             translate,
+            gate,
             stopping.clone(),
             faded.clone(),
         )?),
@@ -371,6 +389,7 @@ fn start_streams(
             mic,
             output,
             translate,
+            gate,
             stopping.clone(),
             faded.clone(),
         )?),
@@ -401,12 +420,13 @@ fn speaker_stream(
     format: SampleFormat,
     output: LiveOutput,
     translate: Option<Tap>,
+    gate: Option<LevelGate>,
     stopping: Arc<StopSignal>,
     faded: Arc<AtomicBool>,
 ) -> Result<Stream> {
     macro_rules! build_output {
         ($t:ty) => {
-            output_stream::<$t>(device, config, output, translate, stopping, faded)?
+            output_stream::<$t>(device, config, output, translate, gate, stopping, faded)?
         };
     }
     Ok(match format {
