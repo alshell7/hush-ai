@@ -8,6 +8,31 @@ export type EngineStatus = "off" | "starting" | "on" | "error";
 export type VmicState = "ready" | "install" | "download" | "unsupported";
 export type Platform = "macos" | "windows" | "linux" | string;
 
+/** What they heard: what the recorder is doing right now. */
+export interface HeardInfo {
+  enabled: boolean;
+  seconds: number;
+  hasData: boolean;
+}
+
+export interface HeardStats {
+  micPeakDb: number;
+  sentPeakDb: number;
+  micFloorDb: number;
+  sentFloorDb: number;
+  rmsPerSecond: number[];
+  dropped: number;
+}
+
+export interface HeardSnapshot {
+  seconds: number;
+  micRate: number;
+  sentRate: number;
+  micPath: string;
+  sentPath: string;
+  stats: HeardStats;
+}
+
 export interface Settings {
   onboarded: boolean;
   /** The NVIDIA license of the RE-USE weights is accepted. */
@@ -21,6 +46,9 @@ export interface Settings {
   audioPriority: boolean;
   checkUpdates: boolean;
   trayHintShown: boolean;
+  /** Keep the last few seconds of the microphone and of what the meeting received. */
+  heardEnabled: boolean;
+  heardSeconds: number;
 }
 
 export interface EngineState {
@@ -148,6 +176,8 @@ const sim = {
     listenClean: "full",
     listenVoice: "voiceOver",
     listenOutput: null,
+    heardEnabled: false,
+    heardSeconds: 30,
     talkMode: "both",
     overlay: "notch",
     hideFromCapture: false,
@@ -203,6 +233,10 @@ export const simSettings = () => sim.settings;
 
 export const simulated: Record<string, (args: Record<string, unknown>) => unknown> = {
   snapshot: () => ({ settings: sim.settings, models: sim.models, engine: sim.engine, platform: guessPlatform(), version: "1.2.1" }),
+  heard_info: () => ({ enabled: sim.settings.heardEnabled, seconds: sim.settings.heardSeconds, hasData: false }),
+  heard_snapshot: () => ({ seconds: 0, micRate: 48000, sentRate: 48000, micPath: "", sentPath: "", stats: { micPeakDb: -120, sentPeakDb: -120, micFloorDb: -120, sentFloorDb: -120, rmsPerSecond: [], dropped: 0 } }),
+  heard_save: () => "",
+  heard_clear: () => undefined,
   app_ready: () => undefined,
   devices: () => ({
     inputs: [
@@ -337,6 +371,10 @@ export const api = {
   testRecord: (seconds: number) => invoke<void>("test_record", { seconds }),
   testPlay: (enhanced: boolean) => invoke<void>("test_play", { enhanced }),
   testStop: () => invoke<void>("test_stop"),
+  heardInfo: () => invoke<HeardInfo>("heard_info"),
+  heardSnapshot: () => invoke<HeardSnapshot>("heard_snapshot"),
+  heardSave: (path: string, which: "mic" | "sent") => invoke<string>("heard_save", { path, which }),
+  heardClear: () => invoke<void>("heard_clear"),
   openMain: () => invoke<void>("open_main"),
   quit: () => invoke<void>("quit"),
 };

@@ -7,6 +7,7 @@ import { TheirVoiceButton } from "../components/TranslateCard";
 import { CloseIcon, ExternalIcon, GitHubIcon, HeadphonesIcon, InfoIcon } from "../components/Icons";
 import { Wordmark } from "../components/Mochi";
 import { ModelDownload } from "../components/ModelDownload";
+import { HeardCard, HeardToggle } from "../components/HeardCard";
 import { toast } from "../components/Toast";
 import { ENGINES, LICENSE_URL, useEngineOrder } from "../lib/engines";
 import { api, formatBytes, isTauri, openUrl, type Engine } from "../lib/ipc";
@@ -176,6 +177,16 @@ function SettingsBody() {
             <Toggle label="Audio priority" on={settings.audioPriority} onChange={(audioPriority) => saveSettings({ audioPriority })} />
           </Row>
         )}
+      </Section>
+
+      <Section title="What they heard">
+        <Row
+          title="Keep the last few seconds"
+          detail="Your microphone and what the meeting received, side by side. Turn it on before a call, then listen back and check what got through."
+        >
+          <HeardToggle />
+        </Row>
+        {settings.heardEnabled && <HeardCard />}
       </Section>
 
       <Section title="Hush AI Microphone">

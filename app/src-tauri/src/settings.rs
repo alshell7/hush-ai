@@ -136,6 +136,10 @@ pub struct Settings {
     pub overlay: Overlay,
     /// Keep Hush's windows out of screenshots, screen sharing and recordings.
     pub hide_from_capture: bool,
+    /// Keep the last few seconds of the microphone and of what the meeting received.
+    pub heard_enabled: bool,
+    /// How many seconds the recorder keeps, one of 10, 30 or 60.
+    pub heard_seconds: u32,
 }
 
 impl Default for Settings {
@@ -172,6 +176,8 @@ impl Default for Settings {
             talk_mode: TalkMode::Both,
             overlay: Overlay::Notch,
             hide_from_capture: false,
+            heard_enabled: false,
+            heard_seconds: 30,
         }
     }
 }

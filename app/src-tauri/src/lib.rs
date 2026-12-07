@@ -3,6 +3,7 @@ mod audio;
 mod calendar;
 mod conversation;
 mod engine;
+mod heard;
 mod listen;
 mod mictest;
 mod model;
@@ -239,7 +240,18 @@ fn update_settings(app: AppHandle, patch: serde_json::Value) -> Reply<Settings> 
         || before.engine != saved.engine
         || before.quality != saved.quality
         || before.threads != saved.threads
-        || before.audio_priority != saved.audio_priority;
+        || before.audio_priority != saved.audio_priority
+        // The recorder attaches to a live session, so a change rebuilds it. Hush already restarts
+        // for a device or engine change, so a short gap here is expected behaviour.
+        || before.heard_enabled != saved.heard_enabled
+        || before.heard_seconds != saved.heard_seconds;
+    if before.heard_enabled != saved.heard_enabled || before.heard_seconds != saved.heard_seconds {
+        heard::configure(
+            app.path().app_cache_dir().ok(),
+            saved.heard_enabled,
+            saved.heard_seconds,
+        );
+    }
     if before.listen != saved.listen
         || before.listen_clean != saved.listen_clean
         || before.listen_voice != saved.listen_voice
@@ -445,6 +457,35 @@ fn studio_monitor(app: AppHandle, on: bool, input: Option<String>) -> Reply<()> 
         test.stop_monitor();
         Ok(())
     }
+}
+
+/// What they heard: whether the recorder is on, for how long, and whether it holds anything.
+#[tauri::command]
+fn heard_info(state: tauri::State<AppState>) -> heard::Info {
+    let _ = state;
+    heard::info()
+}
+
+/// Write the last N seconds to two WAV files and describe them for the window to play.
+#[tauri::command]
+fn heard_snapshot(app: AppHandle) -> Reply<heard::Snapshot> {
+    let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    heard::snapshot(&cache).map_err(|e| format!("{e:#}"))
+}
+
+/// Copy the newest snapshot where the user asked. `which` is `mic` or `sent`.
+#[tauri::command]
+fn heard_save(app: AppHandle, path: String, which: String) -> Reply<String> {
+    let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    let saved =
+        heard::save(&cache, std::path::Path::new(&path), &which).map_err(|e| format!("{e:#}"))?;
+    Ok(saved.to_string_lossy().into_owned())
+}
+
+/// Forget what was kept and remove the temporary files.
+#[tauri::command]
+fn heard_clear() {
+    heard::clear();
 }
 
 #[tauri::command]
@@ -816,6 +857,8 @@ pub fn run() {
             let settings = Settings::load(&path);
             // Hush AI Microphone works from the start, with noise cancellation on or off.
             let start = settings.onboarded;
+            let heard_enabled = settings.heard_enabled;
+            let heard_seconds = settings.heard_seconds;
             app.manage(AppState {
                 settings: Mutex::new(settings),
                 path,
@@ -824,6 +867,11 @@ pub fn run() {
                 viewers: Mutex::new(HashSet::new()),
                 background,
             });
+            heard::configure(
+                app.path().app_cache_dir().ok(),
+                heard_enabled,
+                heard_seconds,
+            );
             app.manage(MicTest::default());
             app.manage(Studio::default());
             Studio::startup(handle);
@@ -893,6 +941,10 @@ pub fn run() {
             studio_record,
             studio_monitor,
             studio_stop,
+            heard_info,
+            heard_snapshot,
+            heard_save,
+            heard_clear,
             studio_cancel,
             studio_save,
             translate_info,
