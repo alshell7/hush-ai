@@ -47,7 +47,8 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "$APPCACHE/studio/*"
+          "$APPCACHE/studio/*",
+          "$APPCACHE/heard/*"
         ]
       }
     },

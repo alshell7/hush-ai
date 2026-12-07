@@ -90,6 +90,10 @@ pub struct Settings {
     pub virtual_mic: bool,
     /// Live Translate's tap into the live output, if any.
     pub translate: Option<crate::translate::Tap>,
+    /// Keep the last few seconds of the microphone and of what the meeting received.
+    pub heard_enabled: bool,
+    /// How many seconds the recorder keeps.
+    pub heard_seconds: u32,
 }
 
 pub(crate) fn input_stream<T: SizedSample>(
