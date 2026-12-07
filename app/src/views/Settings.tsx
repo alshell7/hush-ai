@@ -178,6 +178,59 @@ function SettingsBody() {
         )}
       </Section>
 
+      <Section title="Only my voice">
+        <div className="py-3.5">
+          <div className="mb-1 text-[14px] font-[560]">The room</div>
+          <div className="mb-2.5 text-[13px] text-muted">
+            Lowers the room while you are not speaking, so children and a television stay out of
+            your calls. It keeps whoever is closest to the microphone, so it cannot remove someone
+            talking over you.
+          </div>
+          <Segmented
+            size="sm"
+            label="Only my voice"
+            value={settings.voiceMode}
+            options={[
+              { value: "off", label: "Off" },
+              { value: "duck", label: "Duck others" },
+              { value: "mute", label: "Only me" },
+            ]}
+            onChange={(voiceMode) => saveSettings({ voiceMode: voiceMode as "off" | "duck" | "mute" })}
+          />
+        </div>
+        {settings.voiceMode === "duck" && (
+          <Row title="How far down" detail="Deeper is quieter, and less natural.">
+            <Segmented
+              size="sm"
+              label="Depth"
+              value={String(settings.voiceDepthDb)}
+              options={[12, 20, 30].map((v) => ({ value: String(v), label: `−${v} dB` }))}
+              onChange={(v) => saveSettings({ voiceDepthDb: Number(v) })}
+            />
+          </Row>
+        )}
+        {settings.voiceMode !== "off" && (
+          <Row
+            title="Keep it open"
+            detail="How long the room stays open after you stop talking. Longer avoids chopping your words."
+          >
+            <Segmented
+              size="sm"
+              label="Hold"
+              value={String(settings.voiceHoldMs)}
+              options={[300, 800, 1500].map((v) => ({ value: String(v), label: `${(v / 1000).toFixed(1)} s` }))}
+              onChange={(v) => saveSettings({ voiceHoldMs: Number(v) })}
+            />
+          </Row>
+        )}
+        {settings.voiceMode === "mute" && (
+          <div className="pb-3.5 text-[13px] text-muted">
+            Only me cuts the room entirely between your sentences. Some call apps treat that as a
+            dropped connection.
+          </div>
+        )}
+      </Section>
+
       <Section title="Hush AI Microphone">
         <Row title={vmic?.state === "ready" ? "Ready" : "Not set up"} detail={vmic?.detail}>
           {vmic?.state === "ready" && vmic.driver !== "pulse" && (

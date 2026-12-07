@@ -57,6 +57,19 @@ impl Clean {
     }
 }
 
+/// What Hush does to voices that are not the talker at the microphone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VoiceMode {
+    /// Off: nothing runs and the audio path is unchanged.
+    #[default]
+    Off,
+    /// Lower the room by `voice_depth_db` while the talker is not speaking.
+    Duck,
+    /// Cut the room entirely while the talker is not speaking.
+    Mute,
+}
+
 /// What you hear while their voice is translated (with Hush AI Speaker).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -136,6 +149,12 @@ pub struct Settings {
     pub overlay: Overlay,
     /// Keep Hush's windows out of screenshots, screen sharing and recordings.
     pub hide_from_capture: bool,
+    /// Only my voice: what happens to the room while the talker is not speaking.
+    pub voice_mode: VoiceMode,
+    /// Attenuation depth for `VoiceMode::Duck`, in dB.
+    pub voice_depth_db: f32,
+    /// How long the room stays open after the talker stops, in ms.
+    pub voice_hold_ms: u32,
 }
 
 impl Default for Settings {
@@ -172,6 +191,9 @@ impl Default for Settings {
             talk_mode: TalkMode::Both,
             overlay: Overlay::Notch,
             hide_from_capture: false,
+            voice_mode: VoiceMode::Off,
+            voice_depth_db: 20.0,
+            voice_hold_ms: 800,
         }
     }
 }
