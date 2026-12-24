@@ -6,7 +6,9 @@ import { Spinner } from "../components/Controls";
 import { CalendarIcon, ChatIcon, GearIcon, PowerIcon, SparkleIcon, WaveIcon } from "../components/Icons";
 import { Wordmark } from "../components/Mochi";
 import { TitleBar } from "../components/TitleBar";
+import { toast } from "../components/Toast";
 import { useFeatures, talking } from "../lib/features";
+import { useRecordings } from "../lib/recordings";
 import { useApp } from "../lib/store";
 import { useNow } from "../lib/time";
 import { ReleaseNotes } from "../components/ReleaseNotes";
@@ -38,10 +40,14 @@ export function Main() {
   useEffect(() => {
     if (translateSetup) setTab("translate");
   }, [translateSetup]);
+  const recorder = useRecordings((s) => s.recorder);
+  useEffect(() => {
+    if (recorder.message) toast(recorder.message, "error", 8000);
+  }, [recorder.message]);
   const soon = meetings?.some((m) => !m.allDay && m.app && m.start - now < 10 * 60_000 && m.end > now);
   const working = studio?.phase === "processing" || studio?.phase === "decoding" || studio?.phase === "recording";
 
-  // Ctrl/Cmd + 1, 2, 3 switch tabs.
+  // Ctrl/Cmd + 1 to 4 switch tabs.
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
@@ -65,7 +71,7 @@ export function Main() {
         <nav role="tablist" aria-label="Sections" className="no-drag flex shrink-0 rounded-full p-[3px]" style={{ background: "rgba(30,27,24,.06)" }}>
           {TABS.map(({ id, label, icon: Icon }) => {
             const active = tab === id;
-            const dot = (id === "meetings" && soon) || (id === "studio" && working && !active) || (id === "translate" && translating && !active);
+            const dot = (id === "meetings" && (soon || recorder.on)) || (id === "studio" && working && !active) || (id === "translate" && translating && !active);
             return (
               <button
                 key={id}
@@ -85,7 +91,7 @@ export function Main() {
                 )}
                 <Icon size={15} />
                 {label}
-                {dot && <span className="absolute right-2 top-1.5 h-1.5 w-1.5 rounded-full" style={{ background: id === "meetings" ? "var(--h-coral)" : "var(--h-green)" }} />}
+                {dot && <span className="absolute right-2 top-1.5 h-1.5 w-1.5 rounded-full" style={{ background: id === "meetings" ? (recorder.on ? "#e5484d" : "var(--h-coral)") : "var(--h-green)" }} />}
               </button>
             );
           })}

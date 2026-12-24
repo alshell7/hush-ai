@@ -40,7 +40,9 @@ export async function selftest() {
     await log(`devices: ${devices.inputs.length} inputs, ${devices.outputs.length} outputs: ${devices.inputs.map((d) => d.label).join(" | ")}`);
     const vmic = await api.vmicStatus();
     await log(`vmic: ${vmic.state} ${vmic.driver} ${vmic.detail}`);
-    await api.updateSettings({ onboarded: true, licenseAccepted: true });
+    // No meeting app listens here: keep the microphone open, then put the choice back.
+    const onDemand = snap.settings.onDemand;
+    await api.updateSettings({ onboarded: true, licenseAccepted: true, onDemand: false });
     await api.watchMeters(true);
     // Every engine, the user's own last, so it is the one left on.
     const own = snap.settings.engine;
@@ -50,11 +52,25 @@ export async function selftest() {
     await until("engine on again", () => (engine.status === "on" && engine.engine === own ? true : undefined), 20000);
     await log(`engine on again: ${engine.engine}`);
     await selftestFeatures(log);
+    await checkOnDemand({ engine: () => engine });
+    await api.updateSettings({ onDemand });
     await log("PASS");
   } catch (error) {
     await log(`FAIL: ${error}`);
   }
   await log("DONE");
+}
+
+/** Between calls the microphone closes; an app that needs it opens it again. */
+async function checkOnDemand(state: { engine: () => EngineState }) {
+  if ((await api.snapshot()).platform === "linux") return;
+  await api.updateSettings({ onDemand: true });
+  if (state.engine().inUse) return log("on demand: skipped, another app uses Hush AI Microphone");
+  await until("standby", () => (state.engine().standby ? true : undefined), 12000);
+  await log("on demand: microphone closed while no app listens");
+  await api.updateSettings({ onDemand: false });
+  await until("open again", () => (state.engine().status === "on" && !state.engine().standby ? true : undefined), 12000);
+  await log("on demand off: microphone open again");
 }
 
 interface State {

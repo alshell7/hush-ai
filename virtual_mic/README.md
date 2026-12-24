@@ -72,6 +72,18 @@ runs these cases; all pass:
 
 Release builds need a Developer ID signature and notarization.
 
+### When Hush is closed (macOS)
+
+Without Hush the two devices carry no sound, so a call that uses them would be silent both ways.
+The plug-in shows them only while Hush runs ([`presence.h`](macos/presence.h)): apps then fall
+back to the real microphone and speakers, and return when Hush does.
+
+- The app adds 1 to `app_beat` in the shared memory every 2 seconds, and sets it to 0 when it
+  quits. The plug-in looks every 2 seconds, on a queue of its own.
+- Hush quits: the devices go within 2 seconds. Hush crashes: after 12 seconds. A restart is
+  shorter than that, so an update does not interrupt a call's devices.
+- A plug-in that never saw a beat (an app before 1.3.0) always shows its devices.
+
 ### Hush AI Speaker (macOS)
 
 The same plug-in has a virtual output device. A meeting app (Zoom, Meet in a browser, Teams)
@@ -90,6 +102,7 @@ meeting app ─▶ "Hush AI Speaker" ─▶ plug-in (mono mix) ─▶ ring buffe
 | Samples are made finite and clipped to [-1, 1] | A bad value cannot reach the app |
 | The app keeps its own read position | Reading never blocks; several readers do not disturb each other |
 | Never the default system (alert) output | System sounds do not go to a call |
+| A volume and a mute control, −64 to 0 dB, kept across restarts | The volume keys work while it is the Mac's output |
 
 Ring `/hush.speaker.v1` (`HushSpeakerShared` in `shared.h`, version 1, magic `"HSPK"`), 64-byte
 lines:

@@ -2,7 +2,7 @@
 //! decoded, mixed to mono, converted to 48 kHz and run through the voice model on a worker
 //! thread. The original and the enhanced version are written as WAV files for playback in the
 //! window and for saving.
-use crate::audio::audio_io::{self, devices, Selection};
+use crate::audio::audio_io::{self, devices};
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::SampleFormat;
 use eyre::{eyre, Result, WrapErr};
@@ -199,12 +199,7 @@ impl Studio {
             .name("hush-studio-recorder".into())
             .spawn(move || {
                 let opened = (|| -> Result<_> {
-                    let selection = match &input {
-                        Some(name) => devices::discover(true)?
-                            .named(name)
-                            .unwrap_or(Selection::Default),
-                        None => Selection::Default,
-                    };
+                    let (selection, _) = crate::engine::microphone(input.as_deref())?;
                     let device = devices::resolve(true, &selection)?;
                     let supported = device.default_input_config()?;
                     let format = supported.sample_format();

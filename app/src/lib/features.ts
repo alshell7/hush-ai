@@ -2,7 +2,7 @@
 // conversations it keeps) and the notch, on top of the backend bridge: types, commands, a small
 // store each window shares, and the browser simulation.
 import { useSyncExternalStore } from "react";
-import { emit, invoke, isTauri, on, simSettings, simulated } from "./ipc";
+import { emit, invoke, isTauri, on, simSettings, simulated, type Settings } from "./ipc";
 
 export type AppId = "zoom" | "meet" | "teams" | "slack" | "discord" | "webex" | "obs" | "other";
 
@@ -16,11 +16,15 @@ declare module "./ipc" {
     translateFrom: string;
     translateTo: string;
     translateAsk: boolean;
+    /** The Gemini model that translates, as Google names it. */
+    translateModel: string;
     translateHistory: boolean;
     listen: boolean;
     listenClean: CleanLevel;
     listenVoice: HearMode;
     listenOutput: string | null;
+    /** How loud Hush plays their voice, in percent (up to 200). */
+    listenVolume: number;
     talkMode: TalkMode;
     overlay: "widget" | "notch";
     hideFromCapture: boolean;
@@ -142,6 +146,13 @@ export interface TranslateInfo {
   them: LaneInfo;
 }
 
+/** A Gemini model made for live translation. */
+export interface TranslateModel {
+  id: string;
+  name: string;
+  note: string;
+}
+
 /** One phrase of a conversation. */
 export interface Line {
   at: number;
@@ -233,6 +244,9 @@ export const features = {
   calendarJoin: (id: string) => invoke<void>("calendar_join", { id }),
   translateInfo: () => invoke<TranslateInfo>("translate_info"),
   translateLanguages: () => invoke<string[]>("translate_languages"),
+  translateModels: () => invoke<TranslateModel[]>("translate_models"),
+  /** Checks the model with Google (when there is a key), then keeps it. */
+  translateSetModel: (model: string) => invoke<Settings>("translate_set_model", { model }),
   translateSetKey: (key: string) => invoke<TranslateInfo>("translate_set_key", { key }),
   translateRemoveKey: () => invoke<TranslateInfo>("translate_remove_key"),
   translateSet: (on: boolean) => invoke<TranslateInfo>("translate_set", { on }),
@@ -641,6 +655,18 @@ if (!isTauri) {
     calendar_join: () => undefined,
     translate_info: () => translate,
     translate_languages: () => LANGUAGES,
+    translate_models: () => [
+      { id: "gemini-4-live-translate", name: "Gemini 4 Live Translate", note: "Newest. Google recommends it" },
+      { id: "gemini-3.5-live-translate-preview", name: "Gemini 3.5 Live Translate", note: "Preview of the older model" },
+    ],
+    translate_set_model: ({ model }: Record<string, unknown>) =>
+      new Promise((resolve, reject) =>
+        setTimeout(() => {
+          const id = String(model).trim().replace(/^models\//, "").toLowerCase();
+          if (!/^[a-z0-9._-]{3,80}$/.test(id)) return reject("This does not look like a model ID.");
+          resolve(simulated.update_settings({ patch: { translateModel: id } }));
+        }, 700),
+      ),
     translate_set_key: ({ key }: Record<string, unknown>) =>
       new Promise((resolve, reject) =>
         setTimeout(() => {

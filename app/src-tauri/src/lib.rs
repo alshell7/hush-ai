@@ -3,19 +3,25 @@ mod audio;
 mod calendar;
 mod conversation;
 mod engine;
+mod insights;
 mod listen;
 mod mictest;
 mod model;
 mod notch;
+mod recorder;
 mod settings;
 mod studio;
+mod transcribe;
 mod translate;
 mod tray;
 mod vmic;
+mod voice_file;
+mod windows;
 
 use calendar::{Calendar, CalendarInfo};
 use engine::{Engine, EngineState, Status};
 use mictest::MicTest;
+use recorder::Recorder;
 use serde::Serialize;
 use settings::{Engine as Model, Settings};
 use std::{
@@ -89,11 +95,19 @@ struct Devices {
 pub fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
-        let _ = window.show();
+        windows::show(&window);
         let _ = window.set_focus();
     }
     if let Some(window) = app.get_webview_window("widget") {
-        let _ = window.hide();
+        windows::hide(&window);
+    }
+}
+
+/// Close the main window to the tray. Nothing in it may keep the microphone open.
+fn hide_main(app: &AppHandle) {
+    app.state::<MicTest>().stop_monitor();
+    if let Some(window) = app.get_webview_window("main") {
+        windows::hide(&window);
     }
 }
 
@@ -118,10 +132,10 @@ pub fn set_translate(app: &AppHandle, side: conversation::Side, on: bool) {
     }
     // The live session carries your voice with noise cancellation on or off; start it if it
     // is not running (for example after a device error).
-    let engine = app.state::<Arc<Engine>>().inner().clone();
+    let engine = app.state::<Arc<Engine>>();
     if on && app.state::<AppState>().settings().onboarded && !engine.is_running() {
         app.state::<MicTest>().stop_monitor();
-        std::thread::spawn(move || engine.start());
+        engine.start();
     }
 }
 
@@ -155,10 +169,10 @@ pub fn talking(app: &AppHandle) -> bool {
 pub fn set_enabled(app: &AppHandle, on: bool) {
     let settings = app.state::<AppState>().update(|s| s.enabled = on);
     let _ = app.emit("settings", &settings);
-    let engine = app.state::<Arc<Engine>>().inner().clone();
+    let engine = app.state::<Arc<Engine>>();
     if settings.onboarded {
         app.state::<MicTest>().stop_monitor();
-        std::thread::spawn(move || engine.start());
+        engine.start();
     } else {
         engine.stop();
     }
@@ -181,6 +195,8 @@ fn snapshot(app: AppHandle, state: tauri::State<AppState>) -> Snapshot {
 fn app_ready(app: AppHandle, state: tauri::State<AppState>) {
     if !state.background || !state.settings().onboarded {
         show_main(&app);
+    } else if let Some(window) = app.get_webview_window("main") {
+        windows::rest(&window);
     }
 }
 
@@ -188,20 +204,17 @@ fn app_ready(app: AppHandle, state: tauri::State<AppState>) {
 async fn devices() -> Reply<Devices> {
     tauri::async_runtime::spawn_blocking(|| {
         let list = |input: bool| -> eyre::Result<Vec<Device>> {
-            let found = audio::audio_io::devices::discover(input)?;
-            let mut devices: Vec<Device> = found
-                .names()
+            // Names only: the windows ask every few seconds.
+            let mut names = audio::endpoints::names(input);
+            let mut seen = HashSet::new();
+            names.retain(|name| seen.insert(name.clone()));
+            let mut devices: Vec<Device> = names
                 .into_iter()
                 // Never offer Hush's own devices as a microphone or headphones.
-                .filter(|name| {
-                    !name.starts_with("Hush AI Microphone")
-                        && !name.starts_with("Hush AI Speaker")
-                        && !name.starts_with("CABLE")
-                        && !name.starts_with("Hi-Fi Cable")
-                })
+                .filter(|name| !audio::endpoints::is_virtual(name))
                 .map(|name| Device {
-                    name: Some(name.to_string()),
-                    label: name.to_string(),
+                    name: Some(name.clone()),
+                    label: name,
                 })
                 .collect();
             devices.insert(
@@ -236,6 +249,7 @@ fn update_settings(app: AppHandle, patch: serde_json::Value) -> Reply<Settings> 
     let saved = state.update(|s| *s = next.clone());
     let _ = app.emit("settings", &saved);
     let restart = before.input != saved.input
+        || before.echo != saved.echo
         || before.engine != saved.engine
         || before.quality != saved.quality
         || before.threads != saved.threads
@@ -244,9 +258,12 @@ fn update_settings(app: AppHandle, patch: serde_json::Value) -> Reply<Settings> 
         || before.listen_clean != saved.listen_clean
         || before.listen_voice != saved.listen_voice
         || before.listen_output != saved.listen_output
+        || before.on_demand != saved.on_demand
     {
         app.state::<Arc<listen::Listener>>().refresh();
     }
+    app.state::<Arc<listen::Listener>>()
+        .set_volume(saved.listen_volume);
     if before.overlay != saved.overlay
         || before.hide_from_capture != saved.hide_from_capture
         || before.onboarded != saved.onboarded
@@ -254,20 +271,18 @@ fn update_settings(app: AppHandle, patch: serde_json::Value) -> Reply<Settings> 
         notch::apply(&app);
         if saved.overlay == settings::Overlay::Notch {
             if let Some(widget) = app.get_webview_window("widget") {
-                let _ = widget.hide();
+                windows::hide(&widget);
             }
         }
     }
     if before.calendar_sync != saved.calendar_sync {
         app.state::<Arc<Calendar>>().refresh();
     }
-    let engine = app.state::<Arc<Engine>>().inner().clone();
-    // A session that failed, for example for a model that is not downloaded, tries again too.
-    let failed = saved.onboarded && engine.state().status == Status::Error;
     if before.enabled != saved.enabled {
         set_enabled(&app, saved.enabled);
-    } else if restart && (engine.is_running() || failed) {
-        std::thread::spawn(move || engine.start());
+    } else if restart && saved.onboarded {
+        // Also when the microphone is closed: the new model loads before the next call.
+        app.state::<Arc<Engine>>().start();
     }
     Ok(saved)
 }
@@ -327,8 +342,7 @@ async fn model_download(app: AppHandle, engine: Model) -> Reply<model::Models> {
         && engine_state.state().status == Status::Error
         && !engine_state.is_running()
     {
-        let engine = engine_state.inner().clone();
-        std::thread::spawn(move || engine.start());
+        engine_state.start();
     }
     Ok(models)
 }
@@ -341,15 +355,27 @@ fn model_cancel(state: tauri::State<AppState>) {
 }
 
 #[tauri::command]
-fn model_remove(app: AppHandle, engine: Model) -> Reply<model::Models> {
-    let state = app.state::<AppState>();
-    if state.settings().engine == engine {
-        app.state::<Arc<Engine>>().stop();
-    }
-    model::remove(&state.data_dir, engine).map_err(text)?;
-    let models = model::all(&state.data_dir);
-    let _ = app.emit("models", &models);
-    Ok(models)
+async fn model_remove(app: AppHandle, engine: Model) -> Reply<model::Models> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let live = app.state::<Arc<Engine>>();
+        let settings = state.settings();
+        if settings.engine == engine {
+            // A loaded model keeps its file open.
+            live.close(std::time::Duration::from_secs(3));
+        }
+        let removed = model::remove(&state.data_dir, engine).map_err(text);
+        if settings.engine == engine && settings.onboarded {
+            // Pass-through goes on without a model; noise cancellation asks for it.
+            live.start();
+        }
+        removed?;
+        let models = model::all(&state.data_dir);
+        let _ = app.emit("models", &models);
+        Ok(models)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -372,19 +398,18 @@ async fn vmic_install(app: AppHandle) -> Reply<vmic::Info> {
     .map_err(|e| e.to_string())?
     .map_err(text)?;
     // A new microphone may need a fresh session.
-    if result.state == vmic::State::Ready && app.state::<AppState>().settings().enabled {
-        let engine = app.state::<Arc<Engine>>().inner().clone();
-        if engine.state().status == Status::Error {
-            std::thread::spawn(move || engine.start());
-        }
+    if result.state == vmic::State::Ready && app.state::<AppState>().settings().onboarded {
+        app.state::<Arc<Engine>>().start();
+        app.state::<Arc<listen::Listener>>().refresh();
     }
     Ok(result)
 }
 
 #[tauri::command]
 async fn vmic_uninstall(app: AppHandle) -> Reply<vmic::Info> {
-    app.state::<Arc<Engine>>().stop();
-    tauri::async_runtime::spawn_blocking(|| {
+    let engine = app.state::<Arc<Engine>>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        engine.close(std::time::Duration::from_secs(3));
         vmic::uninstall()?;
         Ok::<_, eyre::Report>(vmic::status(false))
     })
@@ -568,6 +593,31 @@ fn translate_languages() -> Vec<&'static str> {
     translate::LANGUAGES.to_vec()
 }
 
+/// The Gemini models Hush knows for live translation.
+#[tauri::command]
+fn translate_models() -> &'static [translate::Model] {
+    translate::MODELS
+}
+
+/// Translate with this Gemini model from now on. Checked with Google first, so a typing error
+/// shows here and not in the next call.
+#[tauri::command]
+async fn translate_set_model(app: AppHandle, model: String) -> Reply<Settings> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let id = app
+            .state::<Arc<translate::Translator>>()
+            .check_model(&app, &model)
+            .map_err(|e| e.to_string())?;
+        let saved = app
+            .state::<AppState>()
+            .update(|s| s.translate_model.clone_from(&id));
+        let _ = app.emit("settings", &saved);
+        Ok(saved)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Check a Gemini API key with a short session with Google, then keep it.
 #[tauri::command]
 async fn translate_set_key(app: AppHandle, key: String) -> Reply<translate::TranslateInfo> {
@@ -645,7 +695,14 @@ fn listen_info(listener: tauri::State<Arc<listen::Listener>>) -> listen::ListenI
 /// Windows: whether Hush AI Speaker is "ready", a second cable is "installed" (to be named),
 /// or it is "missing". Elsewhere Hush AI Speaker comes with Hush: always "ready".
 #[tauri::command]
-fn speaker_status() -> &'static str {
+async fn speaker_status() -> &'static str {
+    // Off the main thread: it asks the system for its devices.
+    tauri::async_runtime::spawn_blocking(find_speaker)
+        .await
+        .unwrap_or("missing")
+}
+
+fn find_speaker() -> &'static str {
     #[cfg(target_os = "windows")]
     {
         use audio::live_io::vb_cable::{speaker_status, Status};
@@ -670,7 +727,7 @@ async fn speaker_setup(app: AppHandle) -> Reply<&'static str> {
             .map_err(text)?;
     }
     app.state::<Arc<listen::Listener>>().refresh();
-    Ok(speaker_status())
+    Ok(speaker_status().await)
 }
 
 /// Their voice's level, 0..1.
@@ -713,6 +770,166 @@ fn translate_open_keys(app: AppHandle) -> Reply<()> {
     use tauri_plugin_opener::OpenerExt;
     app.opener()
         .open_url("https://aistudio.google.com/apikey", None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------- Recordings
+
+type Records<'a> = tauri::State<'a, Arc<Recorder>>;
+
+/// From the tray: record, or stop. The first time Hush opens, to say what recording means.
+fn toggle_recording(app: &AppHandle) {
+    let recorder = app.state::<Arc<Recorder>>();
+    tray::update_recording(app, recorder.is_on());
+    if recorder.is_on() {
+        recorder.stop();
+    } else if app.state::<AppState>().settings().record_notice {
+        recorder.start();
+    } else {
+        show_main(app);
+        let _ = app.emit("record-ask", ());
+    }
+}
+
+/// Run slow work (disk, network) off the main thread.
+async fn apart<T: Send + 'static>(
+    recorder: Records<'_>,
+    work: impl FnOnce(&Recorder) -> eyre::Result<T> + Send + 'static,
+) -> Reply<T> {
+    let recorder = recorder.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || work(&recorder))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(text)
+}
+
+#[tauri::command]
+fn recorder_info(recorder: Records) -> recorder::RecorderInfo {
+    recorder.info()
+}
+
+#[tauri::command]
+fn recording_toggle(app: AppHandle) {
+    toggle_recording(&app);
+}
+
+#[tauri::command]
+fn recording_start(recorder: Records) {
+    recorder.start();
+}
+
+#[tauri::command]
+fn recording_stop(recorder: Records) {
+    recorder.stop();
+}
+
+#[tauri::command]
+async fn recordings_list(recorder: Records<'_>) -> Reply<Vec<recorder::Recording>> {
+    apart(recorder, |r| Ok(r.list())).await
+}
+
+#[tauri::command]
+async fn recording_get(recorder: Records<'_>, id: i64) -> Reply<recorder::Detail> {
+    apart(recorder, move |r| r.get(id)).await
+}
+
+#[tauri::command]
+async fn recording_rename(
+    app: AppHandle,
+    recorder: Records<'_>,
+    id: i64,
+    title: String,
+) -> Reply<()> {
+    apart(recorder, move |r| r.rename(&app, id, &title)).await
+}
+
+#[tauri::command]
+async fn recording_star(app: AppHandle, recorder: Records<'_>, id: i64, on: bool) -> Reply<()> {
+    apart(recorder, move |r| r.star(&app, id, on)).await
+}
+
+#[tauri::command]
+async fn recording_delete(app: AppHandle, recorder: Records<'_>, id: i64) -> Reply<()> {
+    apart(recorder, move |r| r.delete(&app, id)).await
+}
+
+/// The audio file for the player.
+#[tauri::command]
+async fn recording_audio(recorder: Records<'_>, id: i64) -> Reply<String> {
+    apart(recorder, move |r| Ok(r.playable(id)?.display().to_string())).await
+}
+
+#[tauri::command]
+fn recording_transcribe(app: AppHandle, recorder: Records, id: i64) {
+    recorder.process(&app, id, recorder::Task::Transcript);
+}
+
+/// Run one prompt; without one, the prompt chosen for its meeting.
+#[tauri::command]
+fn recording_insight(app: AppHandle, recorder: Records, id: i64, prompt: Option<String>) {
+    let task = prompt.map_or(recorder::Task::Everything, recorder::Task::Insight);
+    recorder.process(&app, id, task);
+}
+
+#[tauri::command]
+async fn recording_insight_delete(
+    app: AppHandle,
+    recorder: Records<'_>,
+    id: i64,
+    insight: i64,
+) -> Reply<()> {
+    apart(recorder, move |r| r.delete_insight(&app, id, insight)).await
+}
+
+/// Save the insights and the transcript as Markdown, or the audio.
+#[tauri::command]
+async fn recording_export(recorder: Records<'_>, id: i64, path: String, audio: bool) -> Reply<()> {
+    apart(recorder, move |r| {
+        if audio {
+            std::fs::copy(r.audio(id), path)?;
+        } else {
+            std::fs::write(path, r.markdown(id)?)?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+fn insight_presets() -> &'static [insights::Preset] {
+    insights::PRESETS
+}
+
+/// The last characters of the OpenAI key, when there is one.
+#[tauri::command]
+fn openai_hint(recorder: Records) -> Option<String> {
+    recorder.openai_hint()
+}
+
+#[tauri::command]
+async fn openai_set_key(app: AppHandle, recorder: Records<'_>, key: String) -> Reply<()> {
+    apart(recorder, move |r| r.set_openai_key(&key)).await?;
+    let hint = app.state::<Arc<Recorder>>().openai_hint();
+    let _ = app.emit("openai", hint);
+    Ok(())
+}
+
+#[tauri::command]
+fn openai_remove_key(app: AppHandle, recorder: Records) {
+    recorder.remove_openai_key();
+    let _ = app.emit("openai", None::<String>);
+}
+
+/// Open the page where a service gives out API keys.
+#[tauri::command]
+fn service_open_keys(app: AppHandle, service: transcribe::Service) -> Reply<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let page = match service {
+        transcribe::Service::Google => "https://aistudio.google.com/apikey",
+        transcribe::Service::OpenAi => "https://platform.openai.com/api-keys",
+    };
+    app.opener()
+        .open_url(page, None::<&str>)
         .map_err(|e| e.to_string())
 }
 
@@ -772,6 +989,100 @@ fn selftest_report(app: AppHandle, line: String) {
     }
 }
 
+/// macOS: Hush's microphone and speaker carry sound only while Hush runs. When Hush quits, the
+/// system goes back to real devices, so the next call works without Hush; when Hush starts, its
+/// devices are the system's again.
+#[cfg(target_os = "macos")]
+mod defaults {
+    use super::*;
+    use audio::endpoints;
+    use std::time::Duration;
+
+    fn remember(app: &AppHandle, microphone: bool, speaker: bool) {
+        let state = app.state::<AppState>();
+        let settings = state.settings();
+        if (settings.adopt_microphone, settings.adopt_speaker) != (microphone, speaker) {
+            state.update(|s| {
+                s.adopt_microphone = microphone;
+                s.adopt_speaker = speaker;
+            });
+        }
+    }
+
+    pub fn release(app: &AppHandle) {
+        let settings = app.state::<AppState>().settings();
+        let (microphone, speaker) = endpoints::release_defaults(
+            settings.input.as_deref(),
+            settings.listen_output.as_deref(),
+        );
+        remember(app, microphone, speaker);
+    }
+
+    /// Make Hush's devices the system's again if they were, then keep in mind whether they
+    /// are: after a crash nobody calls [`release`].
+    pub fn restore(app: &AppHandle) {
+        let app = app.clone();
+        let _ = std::thread::Builder::new()
+            .name("hush-defaults".into())
+            .spawn(move || {
+                let settings = app.state::<AppState>().settings();
+                let mut left = (settings.adopt_microphone, settings.adopt_speaker);
+                // The plug-in shows its devices a moment after it sees Hush.
+                for _ in 0..30 {
+                    left = endpoints::adopt_defaults(left.0, left.1);
+                    if left == (false, false) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                let own = |input| {
+                    endpoints::default_name(input).is_some_and(|name| name.starts_with("Hush AI"))
+                };
+                loop {
+                    remember(&app, own(true), own(false));
+                    std::thread::sleep(Duration::from_secs(20));
+                }
+            });
+    }
+}
+
+/// Tells the Mac's Hush devices that Hush runs: they show only then, so a call falls back to the
+/// real microphone and speakers when Hush is closed.
+#[cfg(target_os = "macos")]
+mod presence {
+    use hush_core::virtual_mic::VirtualMic;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    static QUIT: AtomicBool = AtomicBool::new(false);
+
+    /// A thread of its own: opening a microphone can wait for the user's permission.
+    pub fn start() {
+        let _ = std::thread::Builder::new()
+            .name("hush-presence".into())
+            .spawn(|| {
+                let mut plug_in = None;
+                while !QUIT.load(Ordering::Acquire) {
+                    // Installed later, or updated.
+                    if plug_in.is_none() {
+                        plug_in = VirtualMic::open_observer().ok();
+                    }
+                    if let Some(plug_in) = &plug_in {
+                        plug_in.beat(true);
+                    }
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            });
+    }
+
+    pub fn quit() {
+        QUIT.store(true, Ordering::Release);
+        if let Ok(plug_in) = VirtualMic::open_observer() {
+            plug_in.beat(false);
+        }
+    }
+}
+
 pub fn run() {
     // The administrator helper that renames VB-CABLE (started by Hush itself through UAC).
     #[cfg(target_os = "windows")]
@@ -824,6 +1135,7 @@ pub fn run() {
                 viewers: Mutex::new(HashSet::new()),
                 background,
             });
+            app.manage(audio::bus::Buses::default());
             app.manage(MicTest::default());
             app.manage(Studio::default());
             Studio::startup(handle);
@@ -836,6 +1148,13 @@ pub fn run() {
                 std::thread::Builder::new()
                     .name("hush-listen".into())
                     .spawn(move || listen::run(app))?;
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let app = handle.clone();
+                    std::thread::Builder::new()
+                        .name("hush-speakers".into())
+                        .spawn(move || audio::loopback::run(app))?;
+                }
             }
             {
                 use tauri_plugin_global_shortcut::GlobalShortcutExt;
@@ -846,20 +1165,29 @@ pub fn run() {
             }
             let engine = Engine::new(handle.clone());
             app.manage(engine.clone());
+            app.manage(Recorder::new(handle)?);
             tray::create(handle)?;
             tray::follow_theme(handle);
             notch::setup(handle)?;
             notch::apply(handle);
+            if let Some(widget) = app.get_webview_window("widget") {
+                windows::rest(&widget);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                presence::start();
+                defaults::restore(handle);
+            }
             if start {
-                std::thread::spawn(move || engine.start());
+                engine.start();
             }
             Ok(())
         })
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                 api.prevent_close();
-                let _ = window.hide();
                 let app = window.app_handle();
+                hide_main(app);
                 let state = app.state::<AppState>();
                 if !state.settings().tray_hint_shown {
                     state.update(|s| s.tray_hint_shown = true);
@@ -897,6 +1225,8 @@ pub fn run() {
             studio_save,
             translate_info,
             translate_languages,
+            translate_models,
+            translate_set_model,
             translate_set_key,
             translate_remove_key,
             conversations_list,
@@ -927,6 +1257,25 @@ pub fn run() {
             open_main,
             widget_fit,
             quit,
+            recorder_info,
+            recording_toggle,
+            recording_start,
+            recording_stop,
+            recordings_list,
+            recording_get,
+            recording_rename,
+            recording_star,
+            recording_delete,
+            recording_audio,
+            recording_transcribe,
+            recording_insight,
+            recording_insight_delete,
+            recording_export,
+            insight_presets,
+            openai_hint,
+            openai_set_key,
+            openai_remove_key,
+            service_open_keys,
             selftest_mode,
             selftest_fixture,
             selftest_report,
@@ -937,7 +1286,15 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => show_main(app),
             RunEvent::Exit => {
-                app.state::<Arc<Engine>>().shutdown();
+                #[cfg(target_os = "macos")]
+                {
+                    defaults::release(app);
+                    presence::quit();
+                }
+                app.state::<Arc<Recorder>>()
+                    .close(std::time::Duration::from_secs(2));
+                app.state::<Arc<Engine>>()
+                    .close(std::time::Duration::from_millis(700));
                 app.state::<conversation::Conversations>().flush(true);
                 #[cfg(target_os = "linux")]
                 audio::pulse::remove();

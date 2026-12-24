@@ -35,11 +35,11 @@ export function AppIcon({ app, size = 20, tile = false }: { app: AppId; size?: n
     <VideoIcon size={size} className="text-muted" />
   );
   if (!tile) return mark;
-  const box = Math.round(size * 1.75);
+  const box = Math.round(size * 1.8);
   return (
     <span
       className="grid shrink-0 place-items-center bg-white"
-      style={{ width: box, height: box, borderRadius: Math.round(box * 0.3), boxShadow: "0 0 0 1px rgba(30,27,24,.07), 0 4px 10px -6px rgba(30,27,24,.3)" }}
+      style={{ width: box, height: box, borderRadius: Math.round(box * 0.3), boxShadow: "inset 0 0 0 1px var(--h-line), 0 2px 5px -2px rgba(30,27,24,.1)" }}
       aria-label={APP_NAMES[app]}
       role="img"
     >

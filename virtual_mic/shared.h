@@ -19,7 +19,10 @@ typedef struct {
     uint32_t capacity;
     /* Process ID of the app that writes, 0 if none. Only the app uses it: one writer at a time. */
     uint32_t writer_pid;
-    uint8_t pad0[44];
+    /* The app counts it up every 2 seconds while it runs and sets it to 0 when it quits
+     * (macos/presence.h). Older apps leave it 0. */
+    uint32_t app_beat;
+    uint8_t pad0[40];
     /* Frames written by the app. The app stores it with release order after writing samples. */
     _Alignas(64) uint64_t write_pos;
     uint8_t pad1[56];
@@ -47,7 +50,13 @@ typedef struct {
     uint32_t version;
     uint32_t sample_rate;
     uint32_t capacity;
-    uint8_t pad0[48];
+    /* The volume of the device as a gain, 0 to 1, float32 bits. Valid once `volume_set` is 1. */
+    uint32_t volume_gain;
+    uint32_t volume_set;
+    /* 1 while the app applies `volume_gain` itself, after noise removal and translation, which
+     * need the full level. Otherwise the plug-in applies it before it writes. */
+    uint32_t app_applies_volume;
+    uint8_t pad0[36];
     /* Frames written by the plug-in. Stored with release order after the samples, the host
      * time and the frame count. */
     _Alignas(64) uint64_t write_pos;

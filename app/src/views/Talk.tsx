@@ -13,22 +13,9 @@ import { LanguagePair, LaneCaption, ModePicker, TheirVoiceButton, TranslateConfi
 import { dropThread, features, languageName, loadConversations, loadThread, putSummary, talking, threadTitle, TRANSLATE_SHORTCUT, useFeatures, type Line, type ThreadSummary } from "../lib/features";
 import { isTauri } from "../lib/ipc";
 import { saveSettings, useApp } from "../lib/store";
-import { clockTime, useNow } from "../lib/time";
+import { clockTime, pastDay, useNow } from "../lib/time";
 
 type Filter = "all" | "starred" | "meetings";
-
-const day = new Intl.DateTimeFormat(undefined, { weekday: "long" });
-const date = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long" });
-
-/** "Today", "Yesterday", "Monday", "3 October". */
-function pastDay(ms: number, now: number) {
-  const start = (t: number) => new Date(t).setHours(0, 0, 0, 0);
-  const days = Math.round((start(now) - start(ms)) / 86_400_000);
-  if (days <= 0) return "Today";
-  if (days === 1) return "Yesterday";
-  if (days < 7) return day.format(ms);
-  return date.format(ms);
-}
 
 const short = (code: string) => code.split("-")[0].toUpperCase();
 
@@ -80,7 +67,7 @@ function Toolbar() {
             <div className="flex items-center gap-1.5 text-[15px] font-[650] tracking-[-0.01em]">
               Live Translate <span className="chip h-5 text-[10px]">Preview</span>
             </div>
-            <div className="text-[11.5px] text-muted">
+            <div className="text-[12px] text-muted">
               {toggle.on ? <Status /> : info?.hasKey ? <>Off · <kbd className="font-sans font-semibold">{TRANSLATE_SHORTCUT}</kbd> in any app</> : "Needs your Gemini API key"}
             </div>
           </div>
@@ -163,19 +150,19 @@ function ConversationList({ selected, onSelect }: { selected: number | null; onS
           </button>
         )}
       </div>
-      <label className="mb-2 flex h-9 items-center gap-2 rounded-xl bg-white/80 px-3 focus-within:bg-white" style={{ boxShadow: "inset 0 0 0 1px var(--h-line-2)" }}>
+      <label className="field mb-2 flex h-9 items-center gap-2">
         <SearchIcon size={14} className="text-faint" />
-        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search words, people, meetings" className="min-w-0 flex-1 bg-transparent text-[12.5px] outline-none placeholder:text-faint" style={{ userSelect: "text" }} />
+        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search words, people, meetings" className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-faint" style={{ userSelect: "text" }} />
       </label>
       <div className="mb-2 flex items-center gap-1.5">
         {(["all", "starred", "meetings"] as Filter[]).map((f) => (
-          <button key={f} className={`chip h-7 cursor-pointer px-2.5 text-[11.5px] transition-colors ${filter === f ? "bg-[var(--h-ink)] text-white" : "hover:bg-white"}`} onClick={() => setFilter(f)}>
+          <button key={f} className={`chip h-7 cursor-pointer px-2.5 text-[12px] transition-colors ${filter === f ? "bg-[var(--h-ink)] text-white" : "hover:bg-white"}`} onClick={() => setFilter(f)}>
             {f === "all" ? "All" : f === "starred" ? "Starred" : "Meetings"}
           </button>
         ))}
         {languages.length > 1 && (
-          <select aria-label="Language" value={language} onChange={(e) => setLanguage(e.target.value)} className="chip ml-auto h-7 max-w-[92px] cursor-pointer truncate px-2 text-[11.5px] outline-none">
-            <option value="">Any language</option>
+          <select aria-label="Language" value={language} onChange={(e) => setLanguage(e.target.value)} className="chip h-7 min-w-0 flex-1 cursor-pointer truncate px-2 text-[12px]">
+            <option value="">Any</option>
             {languages.map((l) => (
               <option key={l} value={l}>
                 {languageName(l)}
@@ -184,7 +171,7 @@ function ConversationList({ selected, onSelect }: { selected: number | null; onS
           </select>
         )}
       </div>
-      <div className="scroll -mr-2 min-h-0 flex-1 space-y-3 pr-2">
+      <div className="scroll -mx-2 min-h-0 flex-1 space-y-3 px-2">
         {conversations && conversations.length === 0 && (
           <div className="flex flex-col items-center gap-3 px-3 py-10 text-center">
             <Mochi size={52} mood="sleep" />
@@ -206,19 +193,19 @@ function ConversationList({ selected, onSelect }: { selected: number | null; onS
                 <li key={c.id}>
                   <button
                     onClick={() => onSelect(c.id)}
-                    className={`group flex w-full items-start gap-2.5 rounded-2xl px-2.5 py-2 text-left transition-colors ${selected === c.id ? "bg-white" : "hover:bg-white/60"}`}
-                    style={selected === c.id ? { boxShadow: "inset 0 0 0 1px var(--h-line), 0 4px 14px rgba(30,27,24,.06)" } : undefined}
+                    aria-current={selected === c.id}
+                    className="row-item flex w-full items-start gap-2.5 px-2.5 py-2 text-left"
                   >
-                    <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-xl bg-white" style={{ boxShadow: "inset 0 0 0 1px var(--h-line)" }}>
+                    <span className="icon-tile mt-0.5 h-7 w-7 rounded-lg">
                       {c.app ? <AppIcon app={c.app} size={15} /> : <ChatIcon size={14} className="text-ink-2" />}
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-1">
-                        <span className="truncate text-[12.5px] font-[620]">{threadTitle(c)}</span>
+                        <span className="truncate text-[13px] font-[620]">{threadTitle(c)}</span>
                         {c.starred && <StarIcon filled size={11} className="shrink-0 text-amber" />}
                       </span>
-                      <span className="block truncate text-[11.5px] leading-snug text-muted">{c.preview}</span>
-                      <span className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-faint">
+                      <span className="block truncate text-[12px] leading-snug text-muted">{c.preview}</span>
+                      <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted">
                         <span className="tabular-nums">{clockTime(c.start)}</span>·<span>{c.lines} phrases</span>
                         {c.languages.slice(0, 3).map((l) => (
                           <span key={l} className="font-semibold">
@@ -290,7 +277,7 @@ function ThreadView({ id, live }: { id: number | null; live: boolean }) {
         <div className="flex max-w-[340px] flex-col items-center gap-3">
           <Mochi size={64} mood="happy" />
           <div className="text-[15px] font-[650]">Talk with anyone, in any language</div>
-          <p className="text-[12.5px] leading-snug text-muted">
+          <p className="text-[13px] leading-snug text-muted">
             They hear you in their language through Hush AI Microphone, and you read them in yours (and can hear them too) through Hush AI Speaker. Every conversation stays here, grouped by meeting.
           </p>
         </div>
@@ -364,8 +351,7 @@ function ThreadHeader({ summary }: { summary: ThreadSummary }) {
               if (e.key === "Enter") rename();
               if (e.key === "Escape") setEditing(false);
             }}
-            className="w-full rounded-lg bg-white px-2 py-0.5 text-[14px] font-[650] outline-none"
-            style={{ boxShadow: "inset 0 0 0 1px var(--h-line-2)", userSelect: "text" }}
+            className="field h-7 w-full px-2.5 text-[14px] font-[650]"
           />
         ) : (
           <button
@@ -380,7 +366,7 @@ function ThreadHeader({ summary }: { summary: ThreadSummary }) {
             <PencilIcon size={12} className="shrink-0 text-faint opacity-0 transition-opacity group-hover:opacity-100" />
           </button>
         )}
-        <div className="truncate text-[11.5px] text-muted">
+        <div className="truncate text-[12px] text-muted">
           {new Date(summary.start).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })} · {clockTime(summary.start)} · {minutes} min · {summary.languages.map(languageName).join(", ")}
         </div>
       </div>
@@ -420,8 +406,8 @@ function Bubble({ line }: { line: Line }) {
   };
   return (
     <motion.div layout="position" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className={`group flex ${mine ? "justify-end" : "justify-start"}`}>
-      <div className={`max-w-[78%] rounded-[20px] px-3.5 py-2.5 ${mine ? "rounded-br-md bg-[#1e1b18] text-white" : "rounded-bl-md bg-white"}`} style={mine ? undefined : { boxShadow: "inset 0 0 0 1px var(--h-line)" }}>
-        <div className={`mb-0.5 flex items-center gap-1.5 text-[10.5px] font-semibold ${mine ? "text-white/55" : "text-muted"}`}>
+      <div className={`max-w-[78%] rounded-2xl px-3.5 py-2.5 ${mine ? "rounded-br-md bg-[#1e1b18] text-white" : "rounded-bl-md bg-white"}`} style={mine ? undefined : { boxShadow: "inset 0 0 0 1px var(--h-line)" }}>
+        <div className={`mb-0.5 flex items-center gap-1.5 text-[11px] font-semibold ${mine ? "text-white/55" : "text-muted"}`}>
           <span>{mine ? "You" : "Them"}</span>·<span className="tabular-nums">{clockTime(line.at)}</span>·
           <span title={`${languageName(line.from)} → ${languageName(line.to)}`}>
             {short(line.from)} → {short(line.to)}

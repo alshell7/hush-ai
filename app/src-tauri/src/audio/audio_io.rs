@@ -58,6 +58,8 @@ pub enum Message {
         Result<(super::live_io::LiveRates, hush_core::live::LiveMeters), String>,
     ),
     LiveStopped(u64, super::live_io::StopReport),
+    /// The model for the next live session is loaded, or cannot be.
+    Preloaded,
 }
 
 pub enum PlaybackEnd {
@@ -90,6 +92,12 @@ pub struct Settings {
     pub virtual_mic: bool,
     /// Live Translate's tap into the live output, if any.
     pub translate: Option<crate::translate::Tap>,
+    /// What the speakers play, to take its echo out of the microphone.
+    pub far_end: Option<(super::bus::Reader, super::bus::Subscription)>,
+    /// Gets the voice after noise cancellation, before translation.
+    pub voice: Option<Arc<super::bus::Bus>>,
+    /// Where a live session takes its model from, and puts it back.
+    pub preloaded: Option<super::live_io::Preloaded>,
 }
 
 pub(crate) fn input_stream<T: SizedSample>(
@@ -159,8 +167,6 @@ fn output_stream<T: SizedSample + FromSample<f32>>(
     )?)
 }
 
-/// Load the model and set up its workers. `automatic` with zero threads picks the count
-/// (RE-USE only). Returns the model and its worker count.
 /// Noise cancellation off: the voice as it is, in 10 ms steps, with no model to load.
 struct Passthrough;
 
@@ -188,8 +194,13 @@ impl Enhancer for Passthrough {
     fn worker_scheduling(&self) -> hush_core::WorkerScheduling {
         hush_core::WorkerScheduling::OsDefault
     }
+    fn into_boxed(self: Box<Self>) -> Box<dyn Enhancer> {
+        self
+    }
 }
 
+/// Load the model and set up its workers. `automatic` with zero threads picks the count
+/// (RE-USE only). Returns the model and its worker count.
 pub fn load_model(settings: &Settings, automatic: bool) -> Result<(Box<dyn Enhancer>, usize)> {
     if settings.bypass {
         return Ok((Box::new(Passthrough), 1));

@@ -119,7 +119,7 @@ export function VmicSetup({ onReady, compact = false }: { onReady?: () => void; 
 
         {vmic.state === "download" && (
           <div className="space-y-4">
-            <p className="text-[13.5px] leading-relaxed text-ink-2">
+            <p className="text-[14px] leading-relaxed text-ink-2">
               On Windows, Hush AI Microphone uses <b>VB-CABLE</b>, a free virtual cable by VB-Audio. Its license does not let Hush include it, so it takes about a minute to install yourself.
             </p>
             <ol className={`grid gap-2 ${compact ? "" : "sm:grid-cols-2"}`}>
@@ -165,7 +165,7 @@ export function VmicSetup({ onReady, compact = false }: { onReady?: () => void; 
           </Explainer>
         )}
 
-        {error && <div className="rounded-2xl bg-[#fdecea] px-3 py-2 text-[12.5px] text-red">{error}</div>}
+        {error && <div className="rounded-2xl bg-[#fdecea] px-3 py-2 text-[13px] text-red">{error}</div>}
       </motion.div>
     </AnimatePresence>
   );
@@ -175,7 +175,7 @@ function Explainer({ title, text, children }: { title: string; text: string; chi
   return (
     <div className="space-y-3">
       <div className="text-[15px] font-semibold">{title}</div>
-      <p className="text-[13.5px] leading-relaxed text-ink-2">{text}</p>
+      <p className="text-[14px] leading-relaxed text-ink-2">{text}</p>
       {children}
     </div>
   );

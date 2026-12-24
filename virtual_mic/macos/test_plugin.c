@@ -13,12 +13,50 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include "../shared.h"
+#include "presence.h"
 
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); exit(1); } } while (0)
 
 static AudioServerPlugInDriverRef driver;
 static AudioServerPlugInIOCycleInfo cycle;
 static AudioServerPlugInHostInterface host;
+static _Atomic int listChanges, controlChanges;
+
+static OSStatus OnChanged(AudioServerPlugInHostRef h, AudioObjectID obj, UInt32 count, const AudioObjectPropertyAddress *a) {
+    (void)h; (void)a;
+    CHECK(count > 0);
+    if (obj == kAudioObjectPlugInObject) listChanges++;
+    if (obj == 6 || obj == 7) controlChanges++;
+    return 0;
+}
+
+static Float32 GetF32(AudioObjectID obj, AudioObjectPropertySelector sel, Float32 value) {
+    AudioObjectPropertyAddress a = {sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    CHECK((*driver)->GetPropertyData(driver, obj, 0, &a, 0, NULL, sizeof(value), &size, &value) == 0);
+    CHECK(size == sizeof(value));
+    return value;
+}
+
+static void Set(AudioObjectID obj, AudioObjectPropertySelector sel, const void *value) {
+    AudioObjectPropertyAddress a = {sel, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    Boolean settable = false;
+    CHECK((*driver)->IsPropertySettable(driver, obj, 0, &a, &settable) == 0 && settable);
+    CHECK((*driver)->SetPropertyData(driver, obj, 0, &a, 0, NULL, 4, value) == 0);
+}
+
+static void TestPresence(void) {
+    HushPresence p = {0};
+    CHECK(hush_presence(&p, 0, 0, 0));        // Never seen an app that beats: always shown.
+    CHECK(hush_presence(&p, 7, 0, 100));      // An app beats.
+    CHECK(hush_presence(&p, 7, 9, 111));      // A short gap, such as a restart.
+    CHECK(!hush_presence(&p, 7, 9, 113));     // It crashed: its writer slot does not count.
+    CHECK(hush_presence(&p, 1, 0, 114));      // It is back.
+    CHECK(!hush_presence(&p, 0, 0, 115));     // It quit.
+    CHECK(hush_presence(&p, 0, 9, 116));      // An older app writes.
+    HushPresence reboot = {.managed = true};
+    CHECK(!hush_presence(&reboot, 0, 0, 0));  // After a reboot, before Hush opens.
+}
 
 static UInt32 GetU32(AudioObjectID obj, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope) {
     AudioObjectPropertyAddress a = {sel, scope, kAudioObjectPropertyElementMain};
@@ -85,6 +123,14 @@ int main(int argc, char **argv) {
     CHECK(create(NULL, kAudioServerPlugInDriverInterfaceUUID) == NULL);
     driver = create(NULL, kAudioServerPlugInTypeUUID);
     CHECK(driver);
+    TestPresence();
+    host.PropertiesChanged = OnChanged;
+    // Start as with an older app: no beat, whatever an earlier run left behind.
+    int old = shm_open(HUSH_MIC_SHM_NAME, O_RDWR);
+    if (old >= 0) {
+        HushMicShared *left = mmap(NULL, sizeof(HushMicShared), PROT_READ | PROT_WRITE, MAP_SHARED, old, 0);
+        if (left != MAP_FAILED) left->app_beat = 0;
+    }
     CHECK((*driver)->Initialize(driver, &host) == 0);
 
     // Two devices: the microphone and the speaker.
@@ -209,11 +255,67 @@ int main(int argc, char **argv) {
     uint64_t sw2 = atomic_load((_Atomic uint64_t *)&speaker->write_pos);
     CHECK(sw2 == sw + 512 + HUSH_SPEAKER_CAPACITY);
     CHECK(ring[(sw2 - 1) & mask] == V((float)(big - 1)) && ring[sw2 & mask] == V(100.0f));
+    // Volume and mute: two controls on the speaker, none on the microphone.
+    CHECK(Count(4, kAudioObjectPropertyControlList, kAudioObjectPropertyScopeGlobal) == 2);
+    CHECK(Count(4, kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal) == 3);
+    CHECK(Count(2, kAudioObjectPropertyControlList, kAudioObjectPropertyScopeGlobal) == 0);
+    CHECK(GetU32(6, kAudioObjectPropertyClass, kAudioObjectPropertyScopeGlobal) == kAudioVolumeControlClassID);
+    CHECK(GetU32(7, kAudioObjectPropertyClass, kAudioObjectPropertyScopeGlobal) == kAudioMuteControlClassID);
+    CHECK(GetU32(6, kAudioObjectPropertyOwner, kAudioObjectPropertyScopeGlobal) == 4);
+    CHECK(GetU32(6, kAudioControlPropertyScope, kAudioObjectPropertyScopeGlobal) == kAudioObjectPropertyScopeOutput);
+    CHECK(GetF32(6, kAudioLevelControlPropertyScalarValue, 0) == 1.0f);
+    CHECK(GetF32(6, kAudioLevelControlPropertyDecibelValue, 0) == 0.0f);
+    for (float s = 0; s <= 1.0f; s += 0.125f) {
+        float db = GetF32(6, kAudioLevelControlPropertyConvertScalarToDecibels, s);
+        CHECK(fabsf(GetF32(6, kAudioLevelControlPropertyConvertDecibelsToScalar, db) - s) < 1e-4f);
+    }
+    Float32 quarter = 0.25f, full = 1.0f;
+    UInt32 yes = 1, no = 0;
+    Set(6, kAudioLevelControlPropertyScalarValue, &quarter);
+    CHECK(fabsf(GetF32(6, kAudioLevelControlPropertyDecibelValue, 0) + 32.0f) < 1e-3f);
+    float gain;
+    memcpy(&gain, &speaker->volume_gain, 4);
+    CHECK(speaker->volume_set == 1 && fabsf(gain - powf(10.0f, -1.6f)) < 1e-6f);
+    for (int i = 0; i < 512; i++) stereo[2 * i] = stereo[2 * i + 1] = 0.5f;
+    #define LAST(n) ring[(atomic_load((_Atomic uint64_t *)&speaker->write_pos) - (n)) & mask]
+    #define PLAY() CHECK((*driver)->DoIOOperation(driver, 4, 5, 0, kAudioServerPlugInIOOperationWriteMix, 512, &cycle, stereo, NULL) == 0)
+    speaker->app_applies_volume = 0;
+    PLAY();
+    CHECK(fabsf(LAST(1) - 0.5f * gain) < 1e-6f); // An older app: the plug-in applies it.
+    speaker->app_applies_volume = 1;
+    PLAY();
+    CHECK(LAST(1) == 0.5f);                      // The app applies it after noise removal.
+    speaker->app_applies_volume = 0;
+    Set(7, kAudioBooleanControlPropertyValue, &yes);
+    CHECK(GetU32(7, kAudioBooleanControlPropertyValue, kAudioObjectPropertyScopeGlobal) == 1);
+    PLAY();
+    CHECK(LAST(1) == 0.0f);
+    Set(7, kAudioBooleanControlPropertyValue, &no);
+    Set(6, kAudioLevelControlPropertyScalarValue, &full);
+    PLAY();
+    CHECK(LAST(1) == 0.5f);
+    CHECK(controlChanges == 4);
     // Wrong device and stream pairs are refused.
     CHECK((*driver)->DoIOOperation(driver, 4, 3, 0, kAudioServerPlugInIOOperationWriteMix, 1, &cycle, stereo, NULL) != 0);
     CHECK((*driver)->DoIOOperation(driver, 2, 5, 0, kAudioServerPlugInIOOperationReadInput, 1, &cycle, stereo, NULL) != 0);
     CHECK((*driver)->StopIO(driver, 4, 0) == 0);
     CHECK(GetU32(4, kAudioDevicePropertyDeviceIsRunning, kAudioObjectPropertyScopeGlobal) == 0);
+
+    // Both devices show only while Hush runs. No beat was seen so far: shown.
+    CHECK(listChanges == 0);
+    shared->app_beat = 1;
+    usleep(3000000);
+    CHECK(Count(kAudioObjectPlugInObject, kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal) == 2);
+    shared->app_beat = 0; // Hush quits.
+    shared->writer_pid = 0;
+    usleep(3000000);
+    CHECK(listChanges == 1);
+    CHECK(Count(kAudioObjectPlugInObject, kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal) == 0);
+    CHECK(FromUID("HushAIMicrophone_UID") == 0 && FromUID("HushAISpeaker_UID") == 0);
+    shared->app_beat = 2; // It opens again.
+    usleep(3000000);
+    CHECK(listChanges == 2 && FromUID("HushAIMicrophone_UID") == 2);
+    shared->app_beat = 0;
     puts("HushMic plug-in: all checks passed");
     return 0;
 }

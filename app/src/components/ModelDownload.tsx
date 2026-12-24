@@ -45,7 +45,7 @@ export function ModelDownload({ engine }: { engine: Engine }) {
           {downloading && model.progress && `${formatBytes(model.progress.received)} of ${formatBytes(model.progress.total)}`}
         </span>
       </div>
-      {model.state === "error" && <div className="rounded-xl bg-[#fdecea] px-3 py-2 text-[12.5px] text-red">{model.error}</div>}
+      {model.state === "error" && <div className="rounded-xl bg-[#fdecea] px-3 py-2 text-[13px] text-red">{model.error}</div>}
     </div>
   );
 }

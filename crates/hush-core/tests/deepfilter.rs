@@ -114,3 +114,37 @@ fn live_worker_runs_deep_filter_on_its_thread() {
     assert_eq!(worker.stats().input_dropped_samples, 0);
     assert_eq!(worker.stats().output_dropped_samples, 0);
 }
+
+/// The app closes its microphone between calls and keeps the model: the next session must not
+/// hear anything of the last one, and must not wait for the model to load.
+#[test]
+fn a_finished_worker_hands_back_a_model_that_starts_fresh() {
+    let Some(path) = model_path() else { return };
+    let input = signal(0.3);
+    let mut expected = Vec::new();
+    let started = Instant::now();
+    let mut direct = DeepFilter::load(&path).unwrap();
+    let load = started.elapsed();
+    direct.process_into(&input, &mut expected).unwrap();
+    let mut model: Box<dyn Enhancer> = Box::new(DeepFilter::load(&path).unwrap());
+    for session in 0..3 {
+        let started = Instant::now();
+        let (worker, mut producer, mut consumer) =
+            LiveWorker::start(model, input.len() * 2, input.len() * 2).unwrap();
+        let start = started.elapsed();
+        assert_eq!(producer.push(&input), input.len());
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while consumer.available() < expected.len() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut output = vec![0.0; expected.len()];
+        assert_eq!(consumer.read(&mut output), expected.len());
+        assert_eq!(&output[240..], &expected[240..], "session {session}");
+        let started = Instant::now();
+        model = worker.finish().expect("the model comes back");
+        eprintln!(
+            "load {load:?}, start {start:?}, stop {:?}",
+            started.elapsed()
+        );
+    }
+}

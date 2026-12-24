@@ -56,7 +56,8 @@ No account. No subscription. No minute limits. Noise cancellation never leaves y
 | 🎚️ **Two engines** | DeepFilterNet 3 (light, the default) or NVIDIA Real-time RE-USE (most natural at high settings). Switch any time. |
 | 📼 **Studio** | Clean up podcasts, voice notes, interviews and lectures. Drag and drop, compare before and after, save. |
 | 📅 **Meetings** | Google Calendar through its private iCal address. Hush is ready before your call is. |
-| 🌍 **Live Translate** | Preview. Both ways, in 70+ languages: they hear you in theirs, you read (or hear a voice-over of) them in yours. Ctrl+Alt+T in any call. The one feature that uses the cloud, and only while it is on. |
+| ⏺️ **Recordings and notes** | Record both sides of any call. With your own Google or OpenAI key: who said what, and notes from a preset or your own prompt. The files stay with you. |
+| 🌍 **Live Translate** | Preview. Both ways, in 70+ languages: they hear you in theirs, you read (or hear a voice-over of) them in yours. Ctrl+Alt+T in any call. It uses the cloud only while it is on. |
 | 💬 **Conversations** | Every call kept as a conversation, grouped by meeting, with search, stars, filters and export. On your computer. |
 | 🔓 **Open source** | Apache-2.0 app and engine. Read every line. |
 
@@ -263,6 +264,7 @@ long runs.
 - [x] **Studio**: clean up recordings on your computer
 - [x] **Meetings**: Google Calendar without signing in
 - [x] **Voice translation**: Live Translate (Preview), through Google Gemini
+- [x] **Meeting recordings**: transcripts and notes with your own key
 - [ ] **Agent assist**
 - [ ] **Speech analytics**
 - [ ] **Voice security**

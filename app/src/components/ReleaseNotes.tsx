@@ -46,12 +46,12 @@ function Bullet({ text }: { text: string }) {
 
 function Sheet({ title, eyebrow, notes, onClose, action }: { title: string; eyebrow: string; notes: string[]; onClose: () => void; action?: { label: string; run: () => void } }) {
   return createPortal(
-    <motion.div className="fixed inset-0 z-[60] grid place-items-center bg-[rgba(30,27,24,.22)] p-6 backdrop-blur-[3px]" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <motion.div role="dialog" aria-label={title} initial={{ y: 14, scale: 0.97 }} animate={{ y: 0, scale: 1 }} exit={{ y: 10, scale: 0.98 }} transition={{ type: "spring", stiffness: 380, damping: 30 }} className="relative w-full max-w-[440px] overflow-hidden rounded-[28px] bg-white" style={{ boxShadow: "0 0 0 1px var(--h-line), 0 30px 80px rgba(30,27,24,.25)" }}>
+    <motion.div className="fixed inset-0 z-[60] grid place-items-center bg-[rgba(30,27,24,.22)] p-6" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <motion.div role="dialog" aria-label={title} initial={{ y: 14, scale: 0.97 }} animate={{ y: 0, scale: 1 }} exit={{ y: 10, scale: 0.98 }} transition={{ type: "spring", stiffness: 380, damping: 30 }} className="sheet relative w-full max-w-[440px] overflow-hidden">
         <div className="relative flex items-center gap-3.5 px-6 pb-4 pt-6" style={{ background: "linear-gradient(135deg, rgba(255,196,176,.55), rgba(255,224,166,.5) 45%, rgba(201,242,212,.5) 75%, rgba(155,230,224,.45))" }}>
           <Mochi size={52} mood="happy" />
           <div>
-            <div className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-2">
+            <div className="flex items-center gap-1 text-[12px] font-semibold text-ink-2">
               <SparkleIcon size={12} /> {eyebrow}
             </div>
             <div className="text-[20px] font-[700] tracking-[-0.02em]">{title}</div>

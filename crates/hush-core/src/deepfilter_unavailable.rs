@@ -81,4 +81,7 @@ impl Enhancer for DeepFilter {
     fn worker_scheduling(&self) -> WorkerScheduling {
         match *self {}
     }
+    fn into_boxed(self: Box<Self>) -> Box<dyn Enhancer> {
+        self
+    }
 }

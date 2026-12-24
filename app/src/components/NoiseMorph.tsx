@@ -1,6 +1,7 @@
 // "Noise in, voice out": a looping illustration of what Hush does to the microphone. Two
-// waveforms scroll through the mascot; only transforms animate, so it costs almost nothing.
-import { useMemo } from "react";
+// waveforms scroll through the mascot. It moves for a while when it comes into view, and while
+// the cursor is on it; otherwise it is a still picture and costs nothing.
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Mark } from "./Mochi";
 
 const WIDTH = 240;
@@ -24,8 +25,24 @@ const NOISES = ["Dog", "Keys", "Traffic", "Fan", "Café"];
 
 export function NoiseMorph() {
   const [noisy, clean] = useMemo(() => [wave(true), wave(false)], []);
+  const box = useRef<HTMLDivElement>(null);
+  const [seen, setSeen] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  useEffect(() => {
+    let timer = 0;
+    const observer = new IntersectionObserver(([entry]) => {
+      clearTimeout(timer);
+      setSeen(entry.isIntersecting);
+      if (entry.isIntersecting) timer = window.setTimeout(() => setSeen(false), 9000);
+    });
+    if (box.current) observer.observe(box.current);
+    return () => {
+      clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, []);
   return (
-    <div className="relative flex h-[84px] items-center overflow-hidden rounded-[18px] bg-white/70" style={{ boxShadow: "inset 0 0 0 1px var(--h-line)" }} aria-hidden>
+    <div ref={box} data-run={seen || hovered} onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)} className="nm relative flex h-[84px] items-center overflow-hidden rounded-2xl bg-white/70" style={{ boxShadow: "inset 0 0 0 1px var(--h-line)" }} aria-hidden>
       {/* Noisy side */}
       <div className="relative h-full flex-1 overflow-hidden" style={{ maskImage: "linear-gradient(90deg, transparent, #000 18%, #000)" }}>
         <svg className="nm-scroll absolute left-0 top-1/2 -translate-y-1/2" width={WIDTH * 2} height={MID * 2} viewBox={`0 0 ${WIDTH * 2} ${MID * 2}`}>

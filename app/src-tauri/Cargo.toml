@@ -49,6 +49,10 @@ rrule = "0.14"
 # Live Translate: Gemini Live over a WebSocket.
 tungstenite = { version = "0.27", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 base64 = "0.22"
+# Echo removal: WebRTC's AEC3 in Rust (BSD-3-Clause).
+sonora = "0.3"
+# Meeting recordings: Opus in Ogg, in Rust (BSD-3-Clause).
+opus-pure = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies.windows]
 version = "0.54"
@@ -64,6 +68,11 @@ features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+# Lets hidden windows give memory back (the versions Tauri uses).
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"

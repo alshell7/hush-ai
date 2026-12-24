@@ -1,5 +1,5 @@
 //! Live microphone-to-speaker monitoring. All allocation and inference is outside callbacks.
-use super::audio_io::{devices, Message, Selection, Sender, Settings};
+use super::audio_io::{devices, Message, ModelKind, Selection, Sender, Settings};
 use crate::translate::Tap;
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream};
@@ -10,9 +10,10 @@ use hush_core::{
     Enhancer,
 };
 use std::{
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -26,11 +27,81 @@ pub mod vb_cable;
 pub use control::StopReport;
 use control::StopSignal;
 
+/// A loaded model waiting for the next session. Loading takes far longer than opening a
+/// microphone, so the model outlives the sessions: it goes back here when one closes.
+pub type Preloaded = Arc<Mutex<Option<Loaded>>>;
+
+pub struct Loaded {
+    key: ModelKey,
+    model: Box<dyn Enhancer>,
+    threads: usize,
+}
+
+/// The settings that a loaded model depends on.
+#[derive(Clone, Debug, PartialEq)]
+struct ModelKey {
+    kind: ModelKind,
+    path: PathBuf,
+    rate: u32,
+    layers: usize,
+    look_ahead: usize,
+    threads: usize,
+    placement: hush_core::WorkerPlacement,
+    scheduling: hush_core::WorkerScheduling,
+}
+
+impl ModelKey {
+    fn new(settings: &Settings) -> Self {
+        Self {
+            kind: settings.kind,
+            path: settings.model.clone(),
+            rate: settings.rate,
+            layers: settings.layers,
+            look_ahead: settings.look_ahead,
+            threads: settings.threads,
+            placement: settings.placement,
+            scheduling: settings.scheduling,
+        }
+    }
+}
+
+/// Load the model for these settings, unless it waits in `slot` already.
+pub fn preload(settings: &Settings, slot: &Preloaded) -> Result<()> {
+    let key = ModelKey::new(settings);
+    // Held while loading: a session that starts meanwhile waits for this model instead of
+    // loading a second one.
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|loaded| loaded.key == key) {
+        return Ok(());
+    }
+    *slot = None;
+    let (model, threads) = super::audio_io::load_model(settings, true)?;
+    *slot = Some(Loaded {
+        key,
+        model,
+        threads,
+    });
+    Ok(())
+}
+
+/// The waiting model if it fits, or a newly loaded one.
+fn take_model(settings: &Settings) -> Result<(Box<dyn Enhancer>, usize)> {
+    if let Some(slot) = settings.preloaded.as_ref().filter(|_| !settings.bypass) {
+        let loaded = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(loaded) = loaded.filter(|l| l.key == ModelKey::new(settings)) {
+            return Ok((loaded.model, loaded.threads));
+        }
+    }
+    super::audio_io::load_model(settings, true)
+}
+
 struct RunningSession {
     // Streams are dropped before the worker on the control thread.
     _input: Stream,
     _output: Output,
     worker: LiveWorker,
+    /// Where the model goes when the session closes.
+    keep: Option<(Preloaded, ModelKey)>,
     faded: Arc<AtomicBool>,
     rates: LiveRates,
 }
@@ -148,12 +219,13 @@ fn output_stream<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     mut output: LiveOutput,
-    mut translate: Option<Tap>,
+    (voice, mut translate): Taps,
     stopping: Arc<StopSignal>,
     faded: Arc<AtomicBool>,
 ) -> Result<Stream> {
     let channels = config.channels as usize;
-    let ramp = (config.sample_rate.0 as usize / 200).max(1);
+    let rate = config.sample_rate.0;
+    let ramp = (rate as usize / 200).max(1);
     let mut scratch = [0.0f32; 1024];
     let mut fade_remaining = ramp;
     let failed = faded.clone();
@@ -164,6 +236,9 @@ fn output_stream<T: SizedSample + FromSample<f32>>(
             for block in data.chunks_mut(channels * scratch.len()) {
                 let count = block.len() / channels;
                 output.read(&mut scratch[..count]);
+                if let Some(bus) = &voice {
+                    bus.push(rate, &scratch[..count], Instant::now(), VOICE_JITTER);
+                }
                 if let Some(tap) = translate.as_mut() {
                     tap.apply(&mut scratch[..count]);
                 }
@@ -191,6 +266,11 @@ fn output_stream<T: SizedSample + FromSample<f32>>(
     )?)
 }
 
+/// Who else gets the live output: the recorder's bus, and Live Translate, which replaces it.
+type Taps = (Option<Arc<super::bus::Bus>>, Option<Tap>);
+/// Output callbacks come in bursts; only a longer gap is a pause.
+const VOICE_JITTER: Duration = Duration::from_millis(60);
+
 /// Where live output goes.
 enum Output {
     Speakers(Stream),
@@ -202,7 +282,7 @@ enum Output {
 fn virtual_mic_feeder(
     mic: VirtualMic,
     mut output: LiveOutput,
-    mut translate: Option<Tap>,
+    (voice, mut translate): Taps,
     stopping: Arc<StopSignal>,
     faded: Arc<AtomicBool>,
 ) -> Result<Feeder> {
@@ -210,6 +290,10 @@ fn virtual_mic_feeder(
     let mut fade_remaining = ramp;
     Feeder::start(mic, move |block| {
         output.read(block);
+        if let Some(bus) = &voice {
+            let rate = hush_core::virtual_mic::RATE;
+            bus.push(rate, block, Instant::now(), VOICE_JITTER);
+        }
         if let Some(tap) = translate.as_mut() {
             tap.apply(block);
         }
@@ -269,6 +353,8 @@ fn start_streams(
     stopping: Arc<StopSignal>,
 ) -> Result<RunningSession> {
     let translate = settings.translate.take();
+    let voice = settings.voice.take();
+    let far_end = settings.far_end.take().filter(|_| !settings.bypass);
     let input_device = devices::resolve(true, &input_selection)?;
     let (input_config, input_format) = config(&input_device, true, settings.rate)
         .wrap_err_with(|| format!("Cannot configure microphone '{}'. Choose an input device and refresh devices if it was disconnected", input_device.name().unwrap_or_default()))?;
@@ -316,7 +402,16 @@ fn start_streams(
             }),
         threads: 0,
     };
-    let (denoiser, threads) = super::audio_io::load_model(&settings, true)?;
+    let (denoiser, threads) = take_model(&settings)?;
+    let denoiser = match far_end {
+        Some(far) => Box::new(super::echo::EchoFree::new(denoiser, far)?),
+        None => denoiser,
+    };
+    let keep = settings
+        .preloaded
+        .clone()
+        .filter(|_| !settings.bypass)
+        .map(|slot| (slot, ModelKey::new(&settings)));
     let rates = LiveRates {
         threads,
         model: denoiser.sample_rate(),
@@ -363,14 +458,14 @@ fn start_streams(
             &config,
             format,
             output,
-            translate,
+            (voice, translate),
             stopping.clone(),
             faded.clone(),
         )?),
         (None, Some(mic)) => Output::VirtualMic(virtual_mic_feeder(
             mic,
             output,
-            translate,
+            (voice, translate),
             stopping.clone(),
             faded.clone(),
         )?),
@@ -390,9 +485,34 @@ fn start_streams(
         _input: input_stream,
         _output: output_stream,
         worker,
+        keep,
         faded,
         rates,
     })
+}
+
+impl RunningSession {
+    /// Close the devices, then the worker, and keep the model for the next session.
+    fn close(self) {
+        let Self {
+            _input: input,
+            _output: output,
+            worker,
+            keep,
+            rates,
+            ..
+        } = self;
+        drop(input);
+        drop(output);
+        let model = worker.finish();
+        if let (Some(model), Some((slot, key))) = (model, keep) {
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Loaded {
+                key,
+                model,
+                threads: rates.threads,
+            });
+        }
+    }
 }
 
 fn speaker_stream(
@@ -400,13 +520,13 @@ fn speaker_stream(
     config: &cpal::StreamConfig,
     format: SampleFormat,
     output: LiveOutput,
-    translate: Option<Tap>,
+    taps: Taps,
     stopping: Arc<StopSignal>,
     faded: Arc<AtomicBool>,
 ) -> Result<Stream> {
     macro_rules! build_output {
         ($t:ty) => {
-            output_stream::<$t>(device, config, output, translate, stopping, faded)?
+            output_stream::<$t>(device, config, output, taps, stopping, faded)?
         };
     }
     Ok(match format {
@@ -453,7 +573,7 @@ pub fn start(
                             signal.worker_failed();
                             break;
                         }
-                        thread::sleep(Duration::from_millis(10));
+                        thread::sleep(Duration::from_millis(30));
                     }
                     watch_shutdown(signal.clone(), sender.clone(), id);
                     let deadline = Instant::now() + Duration::from_millis(300);
@@ -464,7 +584,7 @@ pub fn start(
                     if stats.worker_failed {
                         signal.worker_failed();
                     }
-                    drop(running);
+                    running.close();
                     // A final report means device handles are released and the worker joined.
                     // The separate timeout notification reports that the device is still closing.
                     signal.mark_closed();
@@ -513,6 +633,9 @@ mod tests {
         }
         fn worker_scheduling(&self) -> hush_core::WorkerScheduling {
             hush_core::WorkerScheduling::OsDefault
+        }
+        fn into_boxed(self: Box<Self>) -> Box<dyn Enhancer> {
+            self
         }
     }
 

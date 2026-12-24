@@ -90,7 +90,7 @@ export const PlayIcon = (p: P) => (
 
 export const StopIcon = (p: P) => (
   <Svg {...p}>
-    <rect x="6.5" y="6.5" width="11" height="11" rx="2.5" fill="currentColor" stroke="none" />
+    <rect x="4.5" y="4.5" width="15" height="15" rx="4" fill="currentColor" stroke="none" />
   </Svg>
 );
 
@@ -319,5 +319,26 @@ export const PencilIcon = (p: P) => (
 export const ChatIcon = (p: P) => (
   <Svg {...p}>
     <path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 17h-8l-4.5 3.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5z" />
+  </Svg>
+);
+
+export const PlusIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M12 5.5v13M5.5 12h13" />
+  </Svg>
+);
+
+export const SlidersIcon = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 8h8.5M17.5 8H20M4 16h2.5M11.5 16H20" />
+    <circle cx="15" cy="8" r="2.5" />
+    <circle cx="9" cy="16" r="2.5" />
+  </Svg>
+);
+
+export const NotesIcon = (p: P) => (
+  <Svg {...p}>
+    <rect x="4.5" y="3.5" width="15" height="17" rx="3.5" />
+    <path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4" />
   </Svg>
 );

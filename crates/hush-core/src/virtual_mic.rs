@@ -32,7 +32,9 @@ struct Shared {
     capacity: u32,
     /// Process ID of the writing app, 0 if none: one writer at a time.
     writer_pid: std::sync::atomic::AtomicU32,
-    _pad0: [u8; 44],
+    /// Counts up while the app runs; 0 when it quit. The plug-in shows its devices only then.
+    app_beat: std::sync::atomic::AtomicU32,
+    _pad0: [u8; 40],
     write_pos: std::sync::atomic::AtomicU64,
     _pad1: [u8; 56],
     read_pos: std::sync::atomic::AtomicU64,
@@ -77,6 +79,13 @@ impl VirtualMic {
 
     pub fn position(&self) -> Position {
         self.ring.position()
+    }
+
+    /// Tell the macOS plug-in that the app runs (every 2 seconds), or that it quits. The plug-in
+    /// shows its devices only while the app runs, so calls use the real ones otherwise.
+    #[cfg(target_os = "macos")]
+    pub fn beat(&self, running: bool) {
+        self.ring.beat(running);
     }
 
     /// Append mono samples at [`RATE`].
@@ -264,6 +273,17 @@ mod platform {
         fn samples(&self) -> *mut f32 {
             // SAFETY: a field address inside the live mapping.
             unsafe { std::ptr::addr_of_mut!((*self.shared.as_ptr()).samples) }.cast()
+        }
+
+        pub fn beat(&self, running: bool) {
+            let beat = &self.shared().app_beat;
+            let next = if running {
+                // 0 means that no app runs.
+                beat.load(Ordering::Relaxed).wrapping_add(1).max(1)
+            } else {
+                0
+            };
+            beat.store(next, Ordering::Relaxed);
         }
 
         pub fn position(&self) -> Position {
@@ -518,6 +538,7 @@ mod tests {
     fn layout_matches_shared_header() {
         use std::mem::{align_of, offset_of, size_of};
         assert_eq!(offset_of!(Shared, writer_pid), 16);
+        assert_eq!(offset_of!(Shared, app_beat), 20);
         assert_eq!(offset_of!(Shared, write_pos), 64);
         assert_eq!(offset_of!(Shared, read_pos), 128);
         assert_eq!(offset_of!(Shared, read_frames), 136);

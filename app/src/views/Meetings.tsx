@@ -4,20 +4,36 @@ import { useState } from "react";
 import { AppIcon, APP_NAMES, GOOGLE_CALENDAR_LOGO } from "../components/AppIcons";
 import { CalendarConnect } from "../components/CalendarConnect";
 import { Segmented, Spinner, Toggle } from "../components/Controls";
-import { BellIcon, CalendarIcon, LockIcon, PowerIcon, RefreshIcon, SparkleIcon, VideoIcon } from "../components/Icons";
+import { BellIcon, CalendarIcon, CloseIcon, LockIcon, PowerIcon, RefreshIcon, SparkleIcon, VideoIcon } from "../components/Icons";
 import { Mochi } from "../components/Mochi";
+import { MeetingRuleButton } from "../components/MeetingRule";
+import { RecordButton } from "../components/Record";
 import { toast } from "../components/Toast";
 import { CALENDAR_COLORS, features, useFeatures, type CalendarInfo, type CalendarView, type Meeting } from "../lib/features";
+import { useRecordings } from "../lib/recordings";
 import { saveSettings, useApp } from "../lib/store";
 import { clockTime, dayLabel, relative, timeRange, useNow } from "../lib/time";
+import { Recordings } from "./Recordings";
+
+/** The view to come back to, while the window lives. */
+let lastView: "upcoming" | "recordings" = "upcoming";
 
 export function Meetings() {
   const calendar = useFeatures((s) => s.calendar);
   const [connectOpen, setConnectOpen] = useState(false);
+  const recording = useRecordings((s) => s.recorder.on);
+  const [view, setView] = useState<"upcoming" | "recordings">(() => (recording ? "recordings" : lastView));
+  lastView = view;
 
   return (
     <>
-      {calendar?.connected ? <Agenda calendar={calendar} onReconnect={() => setConnectOpen(true)} /> : <Welcome onConnect={() => setConnectOpen(true)} />}
+      <div className="mb-3 flex shrink-0 items-center justify-between">
+        <div className="w-[248px]">
+          <Segmented size="sm" label="Show" value={view} options={[{ value: "upcoming", label: "Upcoming" }, { value: "recordings", label: "Recordings" }]} onChange={setView} />
+        </div>
+        <RecordButton size="sm" />
+      </div>
+      {view === "recordings" ? <Recordings /> : calendar?.connected ? <Agenda calendar={calendar} onReconnect={() => setConnectOpen(true)} /> : <Welcome onConnect={() => setConnectOpen(true)} />}
       <CalendarConnect open={connectOpen} adding={!!calendar?.connected} onClose={() => setConnectOpen(false)} />
     </>
   );
@@ -29,11 +45,10 @@ function Welcome({ onConnect }: { onConnect: () => void }) {
       <div className="space-y-5">
         <img src={GOOGLE_CALENDAR_LOGO} alt="" width={44} height={44} />
         <div>
-          <div className="eyebrow">Meetings</div>
-          <h1 className="mt-1 text-[27px] font-[660] leading-[1.1] tracking-[-0.035em]">
-            Hush is ready <span className="opal-text">before your call is</span>
+          <h1 className="text-[27px] font-[660] leading-[1.1] tracking-[-0.035em]">
+            Hush is ready before your call is
           </h1>
-          <p className="mt-2 max-w-[380px] text-[13.5px] leading-relaxed text-ink-2">
+          <p className="mt-2 max-w-[380px] text-[14px] leading-relaxed text-ink-2">
             Connect Google Calendar and Hush turns on a minute before each call, pops up with a Join button, and steps back when the call ends.
           </p>
         </div>
@@ -72,7 +87,7 @@ function AgendaPreview() {
   ];
   return (
     <div className="relative" aria-hidden>
-      <motion.div className="rounded-[22px] bg-white/85 p-4" style={{ boxShadow: "var(--h-shadow-2)" }} initial={{ rotate: -1.5, y: 8 }} animate={{ rotate: [-1.5, 0.5, -1.5], y: [8, 0, 8] }} transition={{ duration: 7, repeat: Infinity, ease: "easeInOut" }}>
+      <motion.div className="rounded-3xl bg-white/85 p-4" style={{ boxShadow: "var(--h-shadow-2)" }} initial={{ rotate: -1.5, y: 8 }} animate={{ rotate: [-1.5, 0.5, -1.5], y: [8, 0, 8] }} transition={{ duration: 7, repeat: Infinity, ease: "easeInOut" }}>
         <div className="eyebrow mb-3">Today</div>
         <div className="space-y-2">
           {rows.map((row, i) => (
@@ -93,7 +108,7 @@ function AgendaPreview() {
         transition={{ delay: 0.8, type: "spring", stiffness: 300, damping: 22 }}
       >
         <Mochi size={30} mood="happy" breathe={false} />
-        <div className="text-[11.5px] leading-tight">
+        <div className="text-[12px] leading-tight">
           <div className="font-semibold">Design review in 1 min</div>
           <div className="text-muted">Hush is on</div>
         </div>
@@ -131,7 +146,7 @@ function CalendarFilter({ calendars, value, onChange }: { calendars: CalendarVie
       key={id || "all"}
       aria-pressed={value === id}
       onClick={() => onChange(id)}
-      className={`chip h-7 shrink-0 cursor-pointer gap-1.5 px-2.5 text-[11.5px] transition-colors ${value === id ? "bg-[var(--h-ink)] text-white" : "hover:bg-white"}`}
+      className={`chip h-7 shrink-0 cursor-pointer gap-1.5 px-2.5 text-[12px] transition-colors ${value === id ? "bg-[var(--h-ink)] text-white" : "hover:bg-white"}`}
     >
       {color && <span className="h-2 w-2 rounded-full" style={{ background: color }} />}
       <span className="max-w-[96px] truncate">{label}</span>
@@ -167,7 +182,7 @@ function Agenda({ calendar, onReconnect }: { calendar: CalendarInfo; onReconnect
           <CalendarFilter calendars={enabled} value={only} onChange={setOnly} />
         </div>
         {next ? <NextMeeting meeting={next} now={now} /> : <Empty />}
-        <div className="scroll -mr-2 mt-4 min-h-0 flex-1 space-y-4 pr-2">
+        <div className="scroll -mx-2 mt-4 min-h-0 flex-1 space-y-4 px-2">
           {[...groups.entries()].map(([day, meetings]) => (
             <div key={day}>
               <div className="eyebrow mb-1.5 px-1">{day}</div>
@@ -189,7 +204,7 @@ function NextMeeting({ meeting, now }: { meeting: Meeting; now: number }) {
   const live = now >= meeting.start;
   const soon = !live && meeting.start - now < 10 * 60_000;
   return (
-    <motion.div layout className="relative overflow-hidden rounded-[22px] bg-white/85 p-4" style={{ boxShadow: "inset 0 0 0 1px var(--h-line)" }}>
+    <motion.div layout className="relative overflow-hidden rounded-3xl bg-white/85 p-4" style={{ boxShadow: "inset 0 0 0 1px var(--h-line)" }}>
       {(live || soon) && <div className="pointer-events-none absolute -right-10 -top-16 h-40 w-40 rounded-full opacity-70 blur-2xl" style={{ background: "var(--h-opal)" }} />}
       <div className="relative flex items-start gap-3">
         {meeting.app ? <AppIcon app={meeting.app} size={22} tile /> : <span className="grid h-[38px] w-[38px] place-items-center rounded-xl bg-[#f4efe8]"><CalendarIcon size={19} /></span>}
@@ -198,7 +213,7 @@ function NextMeeting({ meeting, now }: { meeting: Meeting; now: number }) {
             <div className="truncate text-[17px] font-[650] tracking-[-0.02em]">{meeting.title}</div>
             <Origin meeting={meeting} />
           </div>
-          <div className="mt-0.5 text-[12.5px] text-muted">
+          <div className="mt-0.5 text-[13px] text-muted">
             {dayLabel(meeting.start, now)} · {timeRange(meeting.start, meeting.end)}
             {meeting.app && ` · ${APP_NAMES[meeting.app]}`}
           </div>
@@ -211,11 +226,14 @@ function NextMeeting({ meeting, now }: { meeting: Meeting; now: number }) {
             {relative(meeting.start, meeting.end, now)}
           </motion.span>
         </AnimatePresence>
-        {meeting.app && (
-          <button className="btn btn-primary btn-sm" onClick={() => features.calendarJoin(meeting.id).catch((e) => toast(String(e), "error"))}>
-            <VideoIcon size={15} /> Join
-          </button>
-        )}
+        <span className="flex items-center gap-1.5">
+          <MeetingRuleButton meeting={meeting} />
+          {meeting.app && (
+            <button className="btn btn-primary btn-sm" onClick={() => features.calendarJoin(meeting.id).catch((e) => toast(String(e), "error"))}>
+              <VideoIcon size={15} /> Join
+            </button>
+          )}
+        </span>
       </div>
     </motion.div>
   );
@@ -227,9 +245,9 @@ function Origin({ meeting }: { meeting: Meeting }) {
   if (calendars.length < 2) return null;
   const mine = calendars.filter((c) => meeting.calendars.includes(c.id));
   return (
-    <span className="flex shrink-0 -space-x-1" title={mine.map((c) => c.name ?? c.source).join(" · ")}>
+    <span className="flex w-[14px] shrink-0 justify-center -space-x-[3px]" title={mine.map((c) => c.name ?? c.source).join(" · ")}>
       {mine.map((c) => (
-        <span key={c.id} className="h-2 w-2 rounded-full ring-2 ring-white" style={{ background: CALENDAR_COLORS[c.color % CALENDAR_COLORS.length] }} />
+        <span key={c.id} className="h-2 w-2 rounded-full ring-[1.5px] ring-white" style={{ background: CALENDAR_COLORS[c.color % CALENDAR_COLORS.length] }} />
       ))}
     </span>
   );
@@ -244,7 +262,7 @@ function CalendarDots({ calendars }: { calendars: CalendarView[] }) {
     );
   }
   return (
-    <span className="flex min-w-0 items-center gap-2.5 text-[11.5px] text-muted">
+    <span className="flex min-w-0 items-center gap-2.5 text-[12px] text-muted">
       {calendars.slice(0, 3).map((c) => (
         <span key={c.id} className="flex min-w-0 items-center gap-1">
           <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: CALENDAR_COLORS[c.color % CALENDAR_COLORS.length] }} />
@@ -262,24 +280,26 @@ function Row({ meeting, now }: { meeting: Meeting; now: number }) {
       <span className="w-14 shrink-0 text-[12px] font-semibold tabular-nums text-muted">{meeting.allDay ? "All day" : clockTime(meeting.start)}</span>
       <span className="grid h-5 w-5 shrink-0 place-items-center">{meeting.app ? <AppIcon app={meeting.app} size={16} /> : <span className="h-1.5 w-1.5 rounded-full bg-faint" />}</span>
       <span className={`min-w-0 flex-1 truncate text-[13px] ${meeting.allDay ? "text-muted" : "font-[540]"}`}>{meeting.title}</span>
+      {!meeting.allDay && <MeetingRuleButton meeting={meeting} quiet />}
       <Origin meeting={meeting} />
+      {/* Joins line up, with or without one. */}
+      {!meeting.app && <span className="w-[49px] shrink-0 text-center text-[11px] text-muted">{meeting.start - now < 0 ? "now" : ""}</span>}
       {meeting.app && (
-        <button className="btn btn-soft btn-sm h-7 px-3 text-[12px] opacity-70 transition-opacity group-hover:opacity-100" onClick={() => features.calendarJoin(meeting.id).catch((e) => toast(String(e), "error"))}>
+        <button className="btn btn-soft btn-sm h-7 w-[49px] px-0 text-[12px] opacity-70 transition-opacity group-hover:opacity-100" onClick={() => features.calendarJoin(meeting.id).catch((e) => toast(String(e), "error"))}>
           Join
         </button>
       )}
-      {!meeting.app && meeting.start - now < 0 && <span className="text-[11px] text-muted">now</span>}
     </li>
   );
 }
 
 function Empty() {
   return (
-    <div className="flex items-center gap-4 rounded-[22px] bg-white/70 p-4" style={{ boxShadow: "inset 0 0 0 1px var(--h-line)" }}>
+    <div className="flex items-center gap-4 rounded-3xl bg-white/70 p-4" style={{ boxShadow: "inset 0 0 0 1px var(--h-line)" }}>
       <Mochi size={48} mood="sleep" />
       <div>
-        <div className="text-[14.5px] font-semibold">Nothing in the next week</div>
-        <div className="text-[12.5px] text-muted">Enjoy the quiet. New meetings show up here on their own.</div>
+        <div className="text-[15px] font-semibold">Nothing in the next week</div>
+        <div className="text-[13px] text-muted">Enjoy the quiet. New meetings show up here on their own.</div>
       </div>
     </div>
   );
@@ -294,7 +314,7 @@ function SyncPanel({ calendar, onReconnect }: { calendar: CalendarInfo; onReconn
   const synced = minutes === null ? "Not synced yet" : minutes < 1 ? "Synced just now" : `Synced ${minutes} min ago`;
 
   return (
-    <section className="scroll -mr-2 flex min-h-0 flex-col gap-4 pr-2">
+    <section className="scroll scroll-cards flex min-h-0 flex-col gap-4">
       <div className="glass shrink-0 p-5">
         <div className="mb-3 flex items-center justify-between">
           <span className="text-[15px] font-semibold">Sync</span>
@@ -304,11 +324,11 @@ function SyncPanel({ calendar, onReconnect }: { calendar: CalendarInfo; onReconn
             </motion.span>
           </button>
         </div>
-        <div className={`mb-3 flex items-center gap-2 text-[12.5px] ${calendar.status === "error" ? "text-red" : "text-muted"}`}>
+        <div className={`mb-3 flex items-center gap-2 text-[13px] ${calendar.status === "error" ? "text-red" : "text-muted"}`}>
           {syncing ? <Spinner size={12} /> : <span className="dot" style={{ color: calendar.status === "error" ? "var(--h-red)" : "var(--h-green)" }} />}
           {syncing ? "Syncing…" : calendar.status === "error" ? calendar.error : synced}
         </div>
-        <div className="mb-1.5 text-[12.5px] font-[560] text-ink-2">Check for changes every</div>
+        <div className="mb-1.5 text-[13px] font-[560] text-ink-2">Check for changes every</div>
         <Segmented
           size="sm"
           label="Sync interval"
@@ -363,8 +383,8 @@ function Calendars({ calendar, onAdd }: { calendar: CalendarInfo; onAdd: () => v
           <li key={c.id} className="flex items-center gap-3 py-2.5">
             <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: CALENDAR_COLORS[c.color % CALENDAR_COLORS.length], opacity: c.enabled ? 1 : 0.35 }} />
             <div className="min-w-0 flex-1">
-              <div className={`truncate text-[13.5px] font-[580] ${c.enabled ? "" : "text-muted"}`}>{c.name ?? c.source}</div>
-              <div className={`truncate text-[11.5px] ${c.status === "error" ? "text-red" : "text-muted"}`}>
+              <div className={`truncate text-[14px] font-[580] ${c.enabled ? "" : "text-muted"}`}>{c.name ?? c.source}</div>
+              <div className={`truncate text-[12px] ${c.status === "error" ? "text-red" : "text-muted"}`}>
                 {c.status === "error" ? c.error : !c.enabled ? "Paused" : c.status === "loading" ? "Syncing…" : `${c.source} · ${c.meetings} upcoming`}
               </div>
             </div>
@@ -381,14 +401,14 @@ function Calendars({ calendar, onAdd }: { calendar: CalendarInfo; onAdd: () => v
               </button>
             ) : (
               <button className="btn btn-ghost btn-icon h-7 w-7 text-faint hover:text-red" aria-label={`Remove ${c.name ?? c.source}`} onClick={() => setRemoving(c.id)} onBlur={() => setTimeout(() => setRemoving(null), 200)}>
-                ✕
+                <CloseIcon size={14} />
               </button>
             )}
             <Toggle label={`Follow ${c.name ?? c.source}`} on={c.enabled} onChange={(enabled) => features.calendarSetEnabled(c.id, enabled)} />
           </li>
         ))}
       </ul>
-      <p className="mt-2 text-[11.5px] leading-snug text-muted">The same meeting in two calendars shows once, with one pop-up.</p>
+      <p className="mt-2 text-[12px] leading-snug text-muted">The same meeting in two calendars shows once, with one pop-up.</p>
     </div>
   );
 }
@@ -397,8 +417,8 @@ function Setting({ title, detail, on, onChange }: { title: string; detail?: stri
   return (
     <div className="flex items-center justify-between gap-3 py-2">
       <div>
-        <div className="text-[13.5px] font-[560]">{title}</div>
-        {detail && <div className="text-[11.5px] text-muted">{detail}</div>}
+        <div className="text-[14px] font-[560]">{title}</div>
+        {detail && <div className="text-[12px] text-muted">{detail}</div>}
       </div>
       <Toggle label={title} on={on} onChange={onChange} />
     </div>

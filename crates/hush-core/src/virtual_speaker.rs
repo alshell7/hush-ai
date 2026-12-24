@@ -34,7 +34,12 @@ struct Shared {
     version: u32,
     sample_rate: u32,
     capacity: u32,
-    _pad0: [u8; 48],
+    /// The device's volume as a gain (`f32` bits), once `volume_set` is 1.
+    volume_gain: std::sync::atomic::AtomicU32,
+    volume_set: std::sync::atomic::AtomicU32,
+    /// 1 while this side applies the volume.
+    app_applies_volume: std::sync::atomic::AtomicU32,
+    _pad0: [u8; 36],
     write_pos: std::sync::atomic::AtomicU64,
     /// `mach_absolute_time()` of the last write, 0 before any write.
     write_host_time: std::sync::atomic::AtomicU64,
@@ -95,6 +100,13 @@ impl VirtualSpeaker {
     /// True when an app wrote to the device in the last ~500 ms (a call is playing).
     pub fn active(&self) -> bool {
         self.ring.active()
+    }
+
+    /// The volume the user set for the device in macOS, 0 to 1 (0 when muted). While a
+    /// `VirtualSpeaker` is open, [`read`](Self::read) returns the full level and the caller
+    /// applies this, after noise removal. An older plug-in has no volume: 1.
+    pub fn volume(&self) -> f32 {
+        self.ring.volume()
     }
 
     /// Frames dropped so far to keep latency bounded or after the writer lapped the reader.
@@ -207,6 +219,21 @@ mod platform {
             unsafe { self.shared.as_ref() }
         }
 
+        pub fn volume(&self) -> f32 {
+            let shared = self.shared();
+            if shared.volume_set.load(Ordering::Relaxed) == 0 {
+                return 1.0;
+            }
+            // Core Audio may have restarted since `open`.
+            shared.app_applies_volume.store(1, Ordering::Relaxed);
+            let gain = f32::from_bits(shared.volume_gain.load(Ordering::Relaxed));
+            if gain.is_finite() {
+                gain.clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        }
+
         pub fn publish_read(&self, read: u64) {
             self.shared().read_pos.store(read, Ordering::Relaxed);
         }
@@ -237,6 +264,7 @@ mod platform {
 
     impl Drop for Ring {
         fn drop(&mut self) {
+            self.shared().app_applies_volume.store(0, Ordering::Relaxed);
             // SAFETY: the mapping came from `map` and is unmapped once.
             unsafe { libc::munmap(self.shared.as_ptr().cast(), std::mem::size_of::<Shared>()) };
         }
@@ -290,6 +318,9 @@ mod platform {
             ))
         }
         pub fn publish_read(&self, _: u64) {}
+        pub fn volume(&self) -> f32 {
+            1.0
+        }
         pub fn active(&self) -> bool {
             false
         }
@@ -394,6 +425,9 @@ mod tests {
     #[test]
     fn layout_matches_shared_header() {
         use std::mem::{align_of, offset_of, size_of};
+        assert_eq!(offset_of!(Shared, volume_gain), 16);
+        assert_eq!(offset_of!(Shared, volume_set), 20);
+        assert_eq!(offset_of!(Shared, app_applies_volume), 24);
         assert_eq!(offset_of!(Shared, write_pos), 64);
         assert_eq!(offset_of!(Shared, write_host_time), 72);
         assert_eq!(offset_of!(Shared, write_frames), 80);

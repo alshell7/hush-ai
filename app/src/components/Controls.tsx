@@ -30,8 +30,8 @@ export function Segmented<T extends string>({
               role="radio"
               aria-checked={active}
               onClick={() => onChange(option.value)}
-              className="relative z-0 flex-1 cursor-pointer whitespace-nowrap rounded-full px-3 font-[560] transition-colors duration-200"
-              style={{ height, fontSize: size === "sm" ? 12 : 13.5, color: active ? "var(--h-ink)" : "var(--h-muted)" }}
+              className={`relative z-0 flex-1 cursor-pointer whitespace-nowrap rounded-full px-3 font-[560] transition-colors duration-200 ${active ? "text-ink" : "text-muted hover:text-ink"}`}
+              style={{ height, fontSize: size === "sm" ? 12 : 13 }}
             >
               {active && (
                 <motion.span
@@ -54,7 +54,7 @@ export function Segmented<T extends string>({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -3 }}
             transition={{ duration: 0.18 }}
-            className="mt-2 px-1 text-[12.5px] leading-snug text-muted"
+            className="mt-2 px-1 text-[13px] leading-snug text-muted"
           >
             {hint}
           </motion.p>
@@ -96,10 +96,10 @@ export function Toggle({
       }}
     >
       <motion.span
-        className="absolute top-[3px] rounded-full bg-white"
+        className="absolute left-[3px] top-[3px] rounded-full bg-white"
         style={{ width: knob, height: knob, boxShadow: "0 2px 6px rgba(30,27,24,.25)" }}
         initial={false}
-        animate={{ left: on ? w - knob - 3 : 3 }}
+        animate={{ x: on ? w - knob - 6 : 0 }}
         whileTap={{ scaleX: 1.15 }}
         transition={{ type: "spring", stiffness: 500, damping: 32 }}
       />
@@ -124,23 +124,56 @@ export function DevicePicker({
   const known = devices.some((d) => d.name === value);
   const items = known || value === null ? devices : [...devices, { name: value, label: `${value} (not connected)` }];
   return (
-    <Select
-      className="w-full"
-      aria-label={label}
+    <Picker
+      label={label}
+      icon={icon}
+      items={items.map((device) => ({ id: key(device.name), label: device.label }))}
       value={key(value)}
-      onChange={(next) => onChange(next === "__default" ? null : String(next))}
-    >
+      onChange={(next) => onChange(next === "__default" ? null : next)}
+      tall
+    />
+  );
+}
+
+/** A choice from a list that opens. */
+export function Picker({
+  label,
+  items,
+  value,
+  onChange,
+  icon,
+  tall,
+  placeholder,
+}: {
+  label: string;
+  items: { id: string; label: string; note?: string }[];
+  value: string;
+  onChange: (id: string) => void;
+  icon?: ReactNode;
+  tall?: boolean;
+  /** What to show while nothing is chosen: the list then acts like a menu. */
+  placeholder?: string;
+}) {
+  return (
+    <Select className="w-full" aria-label={label} value={items.some((i) => i.id === value) ? value : null} onChange={(next) => next !== null && onChange(String(next))}>
       <Label className="sr-only">{label}</Label>
-      <Select.Trigger className="h-11 rounded-2xl bg-white/80 pl-3">
+      <Select.Trigger className={`${tall ? "h-11 pl-4" : "h-9 pl-3.5"} items-center rounded-full bg-white/80 py-0`}>
         {icon && <span className="mr-2 text-muted">{icon}</span>}
-        <Select.Value className="truncate text-[13.5px] font-[520]" />
+        <Select.Value className={`truncate font-[520] ${tall ? "text-[14px]" : "text-[13px]"}`}>{({ defaultChildren }) => items.find((i) => i.id === value)?.label ?? placeholder ?? defaultChildren}</Select.Value>
         <Select.Indicator />
       </Select.Trigger>
       <Select.Popover className="rounded-2xl">
         <ListBox>
-          {items.map((device) => (
-            <ListBox.Item key={key(device.name)} id={key(device.name)} textValue={device.label}>
-              {device.label}
+          {items.map((item) => (
+            <ListBox.Item key={item.id} id={item.id} textValue={item.label}>
+              {item.note ? (
+                <span className="min-w-0">
+                  <span className="block text-[13px]">{item.label}</span>
+                  <span className="block text-[12px] text-muted">{item.note}</span>
+                </span>
+              ) : (
+                item.label
+              )}
               <ListBox.ItemIndicator />
             </ListBox.Item>
           ))}
@@ -154,7 +187,7 @@ export function Tip({ content, children, placement = "top" }: { content: ReactNo
   return (
     <Tooltip delay={350} closeDelay={80}>
       <Tooltip.Trigger>{children}</Tooltip.Trigger>
-      <Tooltip.Content placement={placement} showArrow className="max-w-[300px] rounded-2xl px-3 py-2 text-[12.5px] leading-snug">
+      <Tooltip.Content placement={placement} showArrow className="max-w-[300px] rounded-2xl px-3 py-2 text-[13px] leading-snug">
         <Tooltip.Arrow />
         {content}
       </Tooltip.Content>

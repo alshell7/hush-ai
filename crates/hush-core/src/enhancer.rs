@@ -27,6 +27,11 @@ pub trait Enhancer: Send {
     fn flush(&mut self) -> Result<Vec<f32>>;
     /// Scheduling policy for the thread that drives inference.
     fn worker_scheduling(&self) -> crate::WorkerScheduling;
+    /// The model behind one pointer, however many boxes it is in: a worker that ends hands its
+    /// model back this way.
+    fn into_boxed(self: Box<Self>) -> Box<dyn Enhancer>
+    where
+        Self: 'static;
 }
 
 impl Enhancer for crate::Denoiser {
@@ -54,6 +59,9 @@ impl Enhancer for crate::Denoiser {
     fn worker_scheduling(&self) -> crate::WorkerScheduling {
         crate::Denoiser::worker_scheduling(self)
     }
+    fn into_boxed(self: Box<Self>) -> Box<dyn Enhancer> {
+        self
+    }
 }
 
 impl<E: Enhancer + ?Sized> Enhancer for Box<E> {
@@ -80,5 +88,11 @@ impl<E: Enhancer + ?Sized> Enhancer for Box<E> {
     }
     fn worker_scheduling(&self) -> crate::WorkerScheduling {
         (**self).worker_scheduling()
+    }
+    fn into_boxed(self: Box<Self>) -> Box<dyn Enhancer>
+    where
+        Self: 'static,
+    {
+        (*self).into_boxed()
     }
 }

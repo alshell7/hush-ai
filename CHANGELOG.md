@@ -2,6 +2,18 @@
 
 Short notes for each release. The app shows them when it updates.
 
+## 1.3.0
+
+- **Record your meetings.** Your voice and theirs, from the Meetings tab, the notch or the tray, or by itself when a call starts. Recordings stay on your computer.
+- **Transcripts and notes.** With your own Google or OpenAI key, Hush writes down who said what and makes notes: decisions, action items, a follow-up email and more. Write your own prompts, set a default, or choose one for each meeting.
+- **Your microphone rests between calls.** Hush opens it when an app uses Hush AI Microphone and closes it a few seconds after, so the microphone light goes off without quitting Hush.
+- **Cooler and faster.** Hidden windows no longer draw, and starting or switching no longer freezes the app.
+- **No more speaker echo.** On laptop speakers, Hush removes what they say from your microphone, so callers do not hear themselves.
+- **Hush AI Speaker follows the volume keys** on a Mac. When Hush is closed, your Mac goes back to its own microphone and speakers. Run the microphone setup once to get this.
+- **Choose the Gemini model** for Live Translate, and change your API key in one step.
+- **Settings that show what they do.** Small moving pictures follow each choice as you make it.
+- **A sharper look**, a calmer notch, and switches that always do what they show.
+
 ## 1.2.1
 
 - **Noise cancellation off no longer silences you.** Hush AI Microphone passes your voice through as it is, so you never have to switch microphones.
