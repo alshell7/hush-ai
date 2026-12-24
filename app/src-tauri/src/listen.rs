@@ -9,9 +9,16 @@
 //! - **Listening along** (no virtual speaker): Hush listens to what your speakers play, for
 //!   translation only. Windows uses WASAPI loopback, Linux the default sink's monitor.
 //!
+//! The streams are open only while an app plays to Hush AI Speaker (`audio::endpoints`), so
+//! the headphones and the computer rest between calls.
+//!
 //! The listener thread owns the streams (they are not `Send`). The capture callback only
 //! queues samples; one worker loop resamples to 48 kHz, cleans, feeds the translation tap and
 //! queues the result for the playback callback. Nothing in a callback allocates or locks.
+use crate::audio::{
+    bus,
+    endpoints::{self, Own},
+};
 use crate::conversation::Side;
 use crate::settings::{Clean, Hear, Settings};
 use crate::translate::{self, Tap};
@@ -45,6 +52,14 @@ const DUCKED: f32 = 0.22;
 const DUCK_DOWN: f32 = 0.25;
 const DUCK_UP: f32 = 0.025;
 const DUCK_HOLD: u32 = 30;
+/// How often to ask whether an app plays to Hush AI Speaker, and how long to keep playing
+/// after it stopped: apps close and reopen their speaker between sounds.
+const DEMAND_EVERY: Duration = Duration::from_millis(150);
+const DEMAND_HOLD: Duration = Duration::from_secs(10);
+/// The worker loop hands on what arrived since its last step; only a longer gap is a pause.
+const STEP_JITTER: Duration = Duration::from_millis(80);
+/// Blocks of digital silence (one second) after which cleaning pauses.
+const SILENT_BLOCKS: u32 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,6 +110,8 @@ pub struct Listener {
     wake: AtomicBool,
     /// Their voice's level, 0..1, for the notch and the widget.
     pub level: AtomicU32,
+    /// How loud to play their voice (a gain, as `f32` bits).
+    gain: AtomicU32,
 }
 
 impl Listener {
@@ -103,7 +120,14 @@ impl Listener {
             info: Mutex::new(ListenInfo::default()),
             wake: AtomicBool::new(true),
             level: AtomicU32::new(0),
+            gain: AtomicU32::new(1.0f32.to_bits()),
         }
+    }
+
+    /// The volume of their voice in percent. Heard at once, without reopening anything.
+    pub fn set_volume(&self, percent: u32) {
+        let gain = percent.min(200) as f32 / 100.0;
+        self.gain.store(gain.to_bits(), Ordering::Relaxed);
     }
 
     pub fn info(&self) -> ListenInfo {
@@ -166,13 +190,6 @@ fn virtual_speaker_names(names: &[String]) -> Option<String> {
         .map(|(_, n)| n.clone())
 }
 
-fn output_names() -> Vec<String> {
-    cpal::default_host()
-        .output_devices()
-        .map(|devices| devices.filter_map(|d| d.name().ok()).collect())
-        .unwrap_or_default()
-}
-
 /// Real speakers for their voice: the chosen ones, or the system default unless that is a
 /// virtual device, or the first real one.
 fn real_output(settings: &Settings, names: &[String], speaker: Option<&str>) -> Option<String> {
@@ -188,10 +205,7 @@ fn real_output(settings: &Settings, names: &[String], speaker: Option<&str>) -> 
             return Some(chosen.clone());
         }
     }
-    let default = cpal::default_host()
-        .default_output_device()
-        .and_then(|d| d.name().ok());
-    if let Some(default) = default.filter(|d| !is_virtual(d)) {
+    if let Some(default) = endpoints::default_name(false).filter(|d| !is_virtual(d)) {
         return Some(default);
     }
     names.iter().find(|n| !is_virtual(n)).cloned()
@@ -200,7 +214,7 @@ fn real_output(settings: &Settings, names: &[String], speaker: Option<&str>) -> 
 fn plan(app: &AppHandle) -> (Plan, ListenInfo) {
     let settings = app.state::<crate::AppState>().settings();
     let translating = app.state::<Arc<translate::Translator>>().is_on(Side::Them);
-    let names = output_names();
+    let names = endpoints::names(false);
     let speaker = speaker_device(&names);
     let mut info = ListenInfo::default();
     let none = Plan {
@@ -285,31 +299,99 @@ fn speaker_device(names: &[String]) -> Option<String> {
     }
 }
 
+/// The speakers or headphones that everything ends up on; `None` is the system default.
+#[cfg(not(target_os = "macos"))]
+pub fn speakers(app: &AppHandle) -> Option<String> {
+    if cfg!(target_os = "linux") {
+        return None;
+    }
+    let names = endpoints::names(false);
+    let settings = app.state::<crate::AppState>().settings();
+    let speaker = speaker_device(&names);
+    // Without Hush AI Speaker the choice for it does not count.
+    let settings = Settings {
+        listen_output: settings.listen_output.filter(|_| speaker.is_some()),
+        ..settings
+    };
+    real_output(&settings, &names, speaker.as_deref())
+}
+
+/// The device whose input is what `name` plays.
+#[cfg(not(target_os = "macos"))]
+pub fn loopback_device(name: Option<&str>) -> Result<cpal::Device> {
+    capture_device(&Plan {
+        mode: Mode::Loopback,
+        capture: name.map(str::to_string),
+        loopback: true,
+        play: None,
+        clean: Clean::Off,
+        voice: Hear::Original,
+    })
+}
+
 fn loopback_available() -> bool {
     cfg!(any(target_os = "windows", target_os = "linux"))
 }
 
+/// A loaded cleaning model that waits for the next call, and the limit it was loaded with.
+type Spare = Option<(f32, hush_core::DeepFilter)>;
+
 /// Runs for the whole app: keeps the right streams open.
 pub fn run(app: AppHandle) {
     let listener = app.state::<Arc<Listener>>().inner().clone();
+    let settings = app.state::<crate::AppState>().settings();
+    listener.set_volume(settings.listen_volume);
     let mut current: Option<(Plan, Running)> = None;
-    let mut checked = Instant::now() - Duration::from_secs(60);
+    let mut spare: Spare = None;
+    let (mut wanted, mut info) = plan(&app);
+    let mut checked = Instant::now();
+    let mut asked: Option<Instant> = None;
+    let mut needed_at: Option<Instant> = None;
+    let mut look = true;
     loop {
-        // Look again when asked, and every few seconds for devices that came or went.
-        let due = listener.wake.swap(false, Ordering::AcqRel)
-            || checked.elapsed() >= Duration::from_secs(4);
-        if due {
+        // Look again when asked, and now and then for devices that came or went.
+        let every = Duration::from_secs(if current.is_some() { 4 } else { 10 });
+        if listener.wake.swap(false, Ordering::AcqRel) || checked.elapsed() >= every {
             checked = Instant::now();
-            let (wanted, mut info) = plan(&app);
-            let same = current.as_ref().is_some_and(|(p, _)| *p == wanted);
-            if !same {
-                current = None;
-                if wanted.mode != Mode::None {
-                    match open(&app, &wanted) {
-                        Ok(running) => current = Some((wanted, running)),
-                        Err(error) => {
-                            log::warn!("Listen: {error:#}");
-                            info.message = Some(format!("{error}"));
+            (wanted, info) = plan(&app);
+            look = true;
+        }
+        // Does an app play to Hush AI Speaker? If the system cannot tell, stay open.
+        if asked.is_none_or(|at| at.elapsed() >= DEMAND_EVERY) {
+            asked = Some(Instant::now());
+            let on_demand =
+                wanted.mode == Mode::Speaker && app.state::<crate::AppState>().settings().on_demand;
+            if !on_demand || endpoints::in_use(Own::Speaker) != Some(false) {
+                look |= needed_at.is_none();
+                needed_at = Some(Instant::now());
+            } else if needed_at.is_some_and(|at| at.elapsed() >= DEMAND_HOLD) {
+                needed_at = None;
+                look = true;
+            }
+        }
+        if look {
+            look = false;
+            let needed = needed_at.is_some() && wanted.mode != Mode::None;
+            if !needed || current.as_ref().is_some_and(|(plan, _)| *plan != wanted) {
+                if let Some((plan, mut running)) = current.take() {
+                    spare = plan.clean.limit().zip(running.clean.take()).or(spare);
+                }
+            }
+            if needed && current.is_none() {
+                match open(&app, &wanted, &mut spare) {
+                    Ok(running) => current = Some((wanted.clone(), running)),
+                    Err(error) => {
+                        log::warn!("Listen: {error:#}");
+                        info.message = Some(format!("{error}"));
+                    }
+                }
+            } else if !needed {
+                // Load the model before the call needs it.
+                if let Some(limit) = wanted.clean.limit() {
+                    if spare.as_ref().is_none_or(|(l, _)| *l != limit) {
+                        match deep_filter(&app, limit) {
+                            Ok(model) => spare = Some((limit, model)),
+                            Err(error) => info.message = Some(error),
                         }
                     }
                 }
@@ -319,8 +401,13 @@ pub fn run(app: AppHandle) {
                 if let Some(message) = &running.clean_error {
                     info.message = Some(message.clone());
                 }
+            } else {
+                info.running = false;
             }
-            listener.set(&app, merge(info, &listener.info(), current.as_ref()));
+            listener.set(
+                &app,
+                merge(info.clone(), &listener.info(), current.as_ref()),
+            );
         }
         let failed = match current.as_mut() {
             Some((_, running)) => running.step(&listener).err(),
@@ -345,7 +432,7 @@ pub fn run(app: AppHandle) {
             }
             None => {
                 listener.level.store(0, Ordering::Relaxed);
-                thread::sleep(Duration::from_millis(100));
+                thread::sleep(DEMAND_EVERY);
             }
         }
     }
@@ -389,6 +476,15 @@ struct Running {
     translated: Vec<f32>,
     last_signal: Instant,
     peak: f32,
+    /// Blocks of digital silence in a row.
+    silent: u32,
+    /// The volume now; it glides to the listener's.
+    gain: f32,
+    /// Their voice before translation, for the recorder.
+    them: Arc<bus::Bus>,
+    /// What this plays, where the system does not tell (macOS).
+    speakers: Option<Arc<bus::Bus>>,
+    played: Vec<f32>,
     #[cfg(target_os = "macos")]
     ring_scratch: Vec<f32>,
     /// Stops the translation worker when these streams close.
@@ -397,17 +493,20 @@ struct Running {
 
 fn find_device(input: bool, name: &str) -> Result<cpal::Device> {
     let host = cpal::default_host();
-    let mut devices = if input {
-        host.input_devices()?
-    } else {
-        host.output_devices()?
-    };
-    devices
-        .find(|d| d.name().is_ok_and(|n| n == name))
+    // Compare names first: listing by direction probes every format of every device.
+    host.devices()?
+        .filter(|d| d.name().is_ok_and(|n| n == name))
+        .find(|d| {
+            if input {
+                d.default_input_config().is_ok()
+            } else {
+                d.default_output_config().is_ok()
+            }
+        })
         .ok_or_else(|| eyre!("'{name}' is not available"))
 }
 
-fn open(app: &AppHandle, plan: &Plan) -> Result<Running> {
+fn open(app: &AppHandle, plan: &Plan, spare: &mut Spare) -> Result<Running> {
     let translator = app.state::<Arc<translate::Translator>>();
     let (tap, link) = translate::tap(translator.flag(Side::Them));
     tap.rate.store(RATE, Ordering::Release);
@@ -429,13 +528,20 @@ fn open(app: &AppHandle, plan: &Plan) -> Result<Running> {
     };
 
     let (clean, clean_error) = match plan.clean.limit() {
-        Some(limit) => match deep_filter(app, limit) {
-            Ok(model) => (Some(model), None),
-            Err(error) => (None, Some(error)),
+        Some(limit) => match spare.take() {
+            Some((loaded, mut model)) if loaded == limit => {
+                hush_core::Enhancer::reset(&mut model);
+                (Some(model), None)
+            }
+            _ => match deep_filter(app, limit) {
+                Ok(model) => (Some(model), None),
+                Err(error) => (None, Some(error)),
+            },
         },
         None => (None, None),
     };
 
+    let buses = app.state::<bus::Buses>();
     // The translation worker for their voice lives as long as these streams.
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = stop.clone();
@@ -462,6 +568,11 @@ fn open(app: &AppHandle, plan: &Plan) -> Result<Running> {
         translated: vec![0.0; BLOCK],
         last_signal: Instant::now() - Duration::from_secs(10),
         peak: 0.0,
+        silent: 0,
+        gain: 1.0,
+        them: buses.them.clone(),
+        speakers: cfg!(target_os = "macos").then(|| buses.speakers.clone()),
+        played: Vec::with_capacity(BLOCK * 4),
         #[cfg(target_os = "macos")]
         ring_scratch: vec![0.0; BLOCK * 4],
         stop,
@@ -501,12 +612,23 @@ impl Running {
             .level
             .store(self.peak.min(1.0).to_bits(), Ordering::Relaxed);
 
+        // Nobody plays anything: nothing to clean. A call has at least a little noise.
+        self.silent = if peak > 0.0 {
+            0
+        } else {
+            self.silent.saturating_add(blocks as u32)
+        };
+
         self.cleaned.clear();
-        match self.clean.as_mut() {
+        match self.clean.as_mut().filter(|_| self.silent < SILENT_BLOCKS) {
             Some(model) => model.process_into(&self.block[..take], &mut self.cleaned)?,
             None => self.cleaned.extend_from_slice(&self.block[..take]),
         }
         self.block.drain(..take);
+        if self.queued.is_some() {
+            self.them
+                .push(RATE, &self.cleaned, Instant::now(), STEP_JITTER);
+        }
 
         for chunk in self.cleaned.chunks_mut(BLOCK) {
             if self.voice == Hear::Original || self.queued.is_none() {
@@ -551,14 +673,41 @@ impl Running {
             }
         }
         if let (Some(queue), Some(resample)) = (self.queued.as_mut(), self.from_rate.as_mut()) {
+            let target = f32::from_bits(listener.gain.load(Ordering::Relaxed));
+            // The Mac's own volume and mute for Hush AI Speaker (its volume keys).
+            #[cfg(target_os = "macos")]
+            let target = match &self._capture {
+                Capture::Ring(ring) => target * ring.volume(),
+                _ => target,
+            };
+            let glide = (target - self.gain) / self.cleaned.len().max(1) as f32;
+            self.played.clear();
             for sample in &self.cleaned {
+                self.gain += glide;
+                self.played.push(loud(*sample, self.gain));
+            }
+            // A few steps of the volume fade never quite reach zero: mute is mute.
+            self.gain = target;
+            for sample in &self.played {
                 resample.push(*sample, |s| {
                     let _ = queue.push(s);
                 });
             }
+            if let Some(speakers) = &self.speakers {
+                speakers.push(RATE, &self.played, Instant::now(), STEP_JITTER);
+            }
         }
         Ok(())
     }
+}
+
+/// Apply a volume. Above 100% loud peaks bend instead of clipping.
+fn loud(sample: f32, gain: f32) -> f32 {
+    let out = sample * gain;
+    if gain <= 1.0 || out.abs() <= 0.7 {
+        return out;
+    }
+    out.signum() * (0.7 + 0.3 * ((out.abs() - 0.7) / 0.3).tanh())
 }
 
 impl Drop for Running {
@@ -719,6 +868,19 @@ fn playback_stream<T: SizedSample + FromSample<f32>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_is_exact_below_full_and_never_clips_above() {
+        assert_eq!(loud(0.5, 1.0), 0.5);
+        assert_eq!(loud(0.9, 0.5), 0.45);
+        assert_eq!(loud(-0.2, 2.0), -0.4);
+        let mut last = 0.0;
+        for i in 0..=100 {
+            let out = loud(i as f32 / 100.0, 2.0);
+            assert!((last..=1.0).contains(&out), "rises, and stays below full");
+            last = out;
+        }
+    }
 
     #[test]
     fn finds_virtual_speakers() {

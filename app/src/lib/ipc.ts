@@ -19,6 +19,10 @@ export interface Settings {
   quality: Quality;
   threads: number;
   audioPriority: boolean;
+  /** Open the microphone only while an app uses Hush AI Microphone. */
+  onDemand: boolean;
+  /** Take what the speakers play out of the microphone. */
+  echo: boolean;
   checkUpdates: boolean;
   trayHintShown: boolean;
 }
@@ -28,6 +32,10 @@ export interface EngineState {
   message: string | null;
   /** `false` while noise cancellation is off and the voice passes through as it is. */
   noise?: boolean;
+  /** Ready, with the microphone closed until an app uses Hush AI Microphone. */
+  standby?: boolean;
+  /** Another app records Hush AI Microphone now, as far as the system can tell. */
+  inUse?: boolean;
   engine: Engine;
   threads: number;
   inputRate: number;
@@ -138,16 +146,20 @@ const sim = {
     quality: "light",
     threads: 0,
     audioPriority: true,
+    onDemand: true,
+    echo: true,
     checkUpdates: true,
     trayHintShown: true,
     translateFrom: "en",
     translateTo: "es",
     translateAsk: true,
+    translateModel: "gemini-4-live-translate",
     translateHistory: true,
     listen: true,
     listenClean: "full",
     listenVoice: "voiceOver",
     listenOutput: null,
+    listenVolume: 100,
     talkMode: "both",
     overlay: "notch",
     hideFromCapture: false,
@@ -155,6 +167,10 @@ const sim = {
   engine: {
     status: "on",
     message: null,
+    noise: true,
+    // `?standby=1`: between calls.
+    standby: new URLSearchParams(location.search).get("standby") === "1",
+    inUse: new URLSearchParams(location.search).get("standby") !== "1",
     engine: "deepFilter",
     threads: 1,
     inputRate: 48000,
@@ -181,7 +197,7 @@ const sim = {
 
 function simulateMeters(on: boolean) {
   clearInterval(sim.meterTimer);
-  if (!on) return;
+  if (!on || sim.engine.standby) return;
   let t = 0;
   sim.meterTimer = window.setInterval(() => {
     t += 0.05;
@@ -202,7 +218,7 @@ function setEngine(patch: Partial<EngineState>) {
 export const simSettings = () => sim.settings;
 
 export const simulated: Record<string, (args: Record<string, unknown>) => unknown> = {
-  snapshot: () => ({ settings: sim.settings, models: sim.models, engine: sim.engine, platform: guessPlatform(), version: "1.2.1" }),
+  snapshot: () => ({ settings: sim.settings, models: sim.models, engine: sim.engine, platform: guessPlatform(), version: "1.3.0" }),
   app_ready: () => undefined,
   devices: () => ({
     inputs: [

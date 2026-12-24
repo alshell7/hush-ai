@@ -68,12 +68,7 @@ fn envelope(samples: &[f32], bins: usize) -> Vec<f32> {
 }
 
 fn input_device(name: &Option<String>) -> eyre::Result<(Selection, cpal::Device)> {
-    let selection = match name {
-        Some(name) => devices::discover(true)?
-            .named(name)
-            .unwrap_or(Selection::Default),
-        None => Selection::Default,
-    };
+    let (selection, _) = crate::engine::microphone(name.as_deref())?;
     let device = devices::resolve(true, &selection)?;
     Ok((selection, device))
 }

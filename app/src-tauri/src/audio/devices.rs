@@ -213,11 +213,24 @@ fn menu_name(name: &str) -> String {
 }
 
 fn direction_devices(host: &cpal::Host, input: bool) -> Result<Vec<cpal::Device>> {
-    // Preserve macOS name-only discovery: direction probing can request microphone access.
+    // Preserve macOS name-only discovery: cpal's direction probing can request microphone
+    // access. Core Audio says which devices have streams in this direction without it. That
+    // matters for Bluetooth headsets, which are two devices with one name.
     #[cfg(target_os = "macos")]
     {
-        let _ = input;
-        Ok(host.devices()?.collect())
+        let devices: Vec<cpal::Device> = host.devices()?.collect();
+        let directions = super::super::endpoints::directions(input);
+        let same_list = devices.len() == directions.len()
+            && devices
+                .iter()
+                .zip(&directions)
+                .all(|(device, (name, _))| device.name().ok() == *name);
+        Ok(devices
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| !same_list || directions[*index].1)
+            .map(|(_, device)| device)
+            .collect())
     }
     #[cfg(not(target_os = "macos"))]
     {

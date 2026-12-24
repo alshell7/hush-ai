@@ -4,10 +4,20 @@
 //! thread and writes to the Hush AI Microphone. This module starts and stops it, restarts it
 //! when settings change, retries after device errors and sends state and meter events to the
 //! windows. It also builds the model that Studio uses for files.
+//!
+//! **On demand.** Hush stays ready all day, but the microphone and the model run only while an
+//! app records Hush AI Microphone ([`endpoints::in_use`]). Between calls the session is closed:
+//! no microphone indicator and almost no CPU. The model stays loaded, so a call starts fast.
+//!
+//! **Threads.** One thread owns the session and everything about it. Other threads send it
+//! [`Command`]s and never wait for an answer: opening an audio device can take seconds, or hang
+//! in a driver, and the windows must keep working. What they read ([`Engine::state`]) sits
+//! behind a lock that is only held to copy it.
 use crate::audio::audio_io::{
     devices, Message, ModelKind, Selection, Sender, Settings as AudioSettings,
 };
-use crate::audio::live_io::{self, control::StopReason, LiveSession, StopReport};
+use crate::audio::endpoints::{self, Follow, Own};
+use crate::audio::live_io::{self, control::StopReason, LiveSession, Preloaded, StopReport};
 use crate::settings::{Engine as Model, Settings};
 use hush_core::live::LiveMeters;
 use serde::Serialize;
@@ -15,12 +25,19 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Mutex,
+        mpsc, Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager};
+
+/// How often to ask whether an app uses Hush AI Microphone. Apps open the microphone when a
+/// call connects, so a fifth of a second is not noticed.
+const DEMAND_EVERY: Duration = Duration::from_millis(200);
+/// Keep the microphone open this long after the last app let go of it: apps close and reopen
+/// it when people change settings or go from a waiting room into the call.
+const HOLD: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,7 +48,7 @@ pub enum Status {
     Error,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineState {
     pub status: Status,
@@ -40,10 +57,25 @@ pub struct EngineState {
     pub engine: Model,
     /// The session removes noise. `false` while it passes the voice through as it is.
     pub noise: bool,
+    /// Ready, with the microphone closed: it opens when an app uses Hush AI Microphone.
+    pub standby: bool,
+    /// Another app records Hush AI Microphone now, as far as the system can tell.
+    pub in_use: bool,
     pub threads: usize,
     pub input_rate: u32,
     pub model_rate: u32,
     pub output_rate: u32,
+}
+
+impl EngineState {
+    /// What the tray shows: a pass-through session (noise cancellation off) is off.
+    pub fn shown(&self) -> Status {
+        if self.noise || self.status == Status::Error {
+            self.status
+        } else {
+            Status::Off
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -57,26 +89,25 @@ pub struct Meters {
     pub dropped: u64,
 }
 
-struct Inner {
-    session: Option<LiveSession>,
-    id: u64,
-    state: EngineState,
-    meters: Option<LiveMeters>,
-    /// Start again when the current session has closed.
-    restart: bool,
-    /// Stops the current session's translator worker.
-    translate_stop: Option<Arc<AtomicBool>>,
-    retries: u32,
+enum Command {
+    /// Be ready, with the current settings: restart a running session.
+    Start,
+    Stop,
+    /// From the session's threads.
+    Audio(Message),
+    /// Close everything, forget the model, then answer.
+    Close(mpsc::Sender<()>),
 }
 
+/// The handle the rest of the app uses. Every call returns at once.
 pub struct Engine {
-    app: AppHandle,
-    inner: Mutex<Inner>,
+    commands: mpsc::Sender<Command>,
+    state: Mutex<EngineState>,
+    /// The microphone is open, or opening.
+    running: AtomicBool,
+    meters: Mutex<Option<LiveMeters>>,
     /// Windows that show meters. Meters are not read while this is 0.
     pub viewers: AtomicUsize,
-    quitting: AtomicBool,
-    /// The last session has released its devices.
-    closed: AtomicBool,
 }
 
 /// Friendly text for a failed start.
@@ -86,7 +117,10 @@ fn explain(error: &str) -> String {
         "Another Hush AI window is using the Hush AI Microphone. Close it and try again.".into()
     } else if lower.contains("cable") && lower.contains("not found") {
         "Hush AI Microphone is not set up yet. Open Setup to finish it.".into()
-    } else if lower.contains("cannot configure microphone") || lower.contains("input device") {
+    } else if lower.contains("cannot configure microphone")
+        || lower.contains("input device")
+        || lower.contains("no real microphone")
+    {
         "Your microphone is not available. Check that it is connected, or choose another one."
             .into()
     } else if lower.contains("safetensors")
@@ -114,111 +148,360 @@ fn reason_text(reason: StopReason) -> &'static str {
 
 impl Engine {
     pub fn new(app: AppHandle) -> Arc<Self> {
+        let (commands, inbox) = mpsc::channel();
         let engine = Arc::new(Self {
-            app,
-            inner: Mutex::new(Inner {
-                session: None,
-                id: 0,
-                state: EngineState {
-                    status: Status::Off,
-                    message: None,
-                    engine: Model::DeepFilter,
-                    noise: false,
-                    threads: 0,
-                    input_rate: 0,
-                    model_rate: 0,
-                    output_rate: 0,
-                },
-                meters: None,
-                restart: false,
-                retries: 0,
-                translate_stop: None,
+            commands,
+            state: Mutex::new(EngineState {
+                status: Status::Off,
+                message: None,
+                engine: Model::DeepFilter,
+                noise: false,
+                standby: false,
+                in_use: false,
+                threads: 0,
+                input_rate: 0,
+                model_rate: 0,
+                output_rate: 0,
             }),
+            running: AtomicBool::new(false),
+            meters: Mutex::new(None),
             viewers: AtomicUsize::new(0),
-            quitting: AtomicBool::new(false),
-            closed: AtomicBool::new(true),
         });
+        let owner = Owner {
+            app: app.clone(),
+            engine: engine.clone(),
+            state: engine.state(),
+            session: None,
+            id: 0,
+            ready: false,
+            restart: false,
+            closing: None,
+            retries: 0,
+            retry_at: None,
+            demand: Demand::default(),
+            model: Default::default(),
+            preloading: false,
+            translate_stop: None,
+        };
+        thread::Builder::new()
+            .name("hush-engine".into())
+            .spawn(move || owner.run(inbox))
+            .expect("engine thread");
         let weak = Arc::downgrade(&engine);
         thread::Builder::new()
             .name("hush-meters".into())
-            .spawn(move || meter_loop(weak))
+            .spawn(move || meter_loop(app, weak))
             .expect("meter thread");
         engine
     }
 
     pub fn state(&self) -> EngineState {
-        self.inner.lock().unwrap().state.clone()
+        self.state.lock().unwrap().clone()
     }
 
+    /// The microphone is open now.
     pub fn is_running(&self) -> bool {
-        let inner = self.inner.lock().unwrap();
-        inner.session.is_some()
+        self.running.load(Ordering::Acquire)
     }
 
-    fn publish(&self, inner: &Inner) {
-        let _ = self.app.emit("engine", &inner.state);
-        // A pass-through session (noise cancellation off) shows as off.
-        let shown = if inner.state.noise || inner.state.status == Status::Error {
-            inner.state.status
-        } else {
-            Status::Off
-        };
-        crate::tray::update(&self.app, shown);
+    /// Be ready with the current settings, or restart with them.
+    pub fn start(&self) {
+        let _ = self.commands.send(Command::Start);
+    }
+
+    /// Turn off. The session fades out and closes its devices on its own thread.
+    pub fn stop(&self) {
+        let _ = self.commands.send(Command::Stop);
+    }
+
+    /// Close the devices and forget the loaded model: before the app exits, or before its
+    /// files change. Waits at most `patience`. [`start`](Self::start) opens again.
+    pub fn close(&self, patience: Duration) {
+        let (done, closed) = mpsc::channel();
+        if self.commands.send(Command::Close(done)).is_ok() {
+            let _ = closed.recv_timeout(patience);
+        }
+    }
+}
+
+/// Decides when the microphone should be open. Kept apart from the devices to test it.
+#[derive(Default)]
+struct Demand {
+    /// When an app last needed the microphone.
+    needed_at: Option<Instant>,
+}
+
+impl Demand {
+    /// `in_use` is the system's answer; `None` means it cannot tell, and Hush then keeps the
+    /// microphone open. `always` is the user's choice, or a translation that is on.
+    fn wants(&mut self, in_use: Option<bool>, always: bool, now: Instant) -> bool {
+        if always || in_use != Some(false) {
+            self.needed_at = Some(now);
+        }
+        self.needed_at
+            .is_some_and(|at| now.saturating_duration_since(at) < HOLD)
+    }
+
+    /// The user turned Hush off: do not hold the microphone for the last call.
+    fn forget(&mut self) {
+        self.needed_at = None;
+    }
+}
+
+/// What the engine thread owns.
+struct Owner {
+    app: AppHandle,
+    engine: Arc<Engine>,
+    /// The state to show; [`publish`](Self::publish) copies it out.
+    state: EngineState,
+    session: Option<LiveSession>,
+    id: u64,
+    /// Hush AI Microphone should work: set up, and not turned off.
+    ready: bool,
+    /// Start again when the current session has closed.
+    restart: bool,
+    /// Somebody waits for the devices to close.
+    closing: Option<mpsc::Sender<()>>,
+    retries: u32,
+    retry_at: Option<Instant>,
+    demand: Demand,
+    /// The loaded model between sessions.
+    model: Preloaded,
+    preloading: bool,
+    /// Stops the current session's translator worker.
+    translate_stop: Option<Arc<AtomicBool>>,
+}
+
+impl Owner {
+    fn run(mut self, inbox: mpsc::Receiver<Command>) {
+        loop {
+            // Asleep until the next command, or the next time to look for an app.
+            let command = if self.ready {
+                match inbox.recv_timeout(DEMAND_EVERY) {
+                    Ok(command) => Some(command),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
+                match inbox.recv() {
+                    Ok(command) => Some(command),
+                    Err(_) => return,
+                }
+            };
+            match command {
+                Some(Command::Start) => self.start(),
+                Some(Command::Stop) => self.stop(),
+                Some(Command::Audio(message)) => self.on_message(message),
+                Some(Command::Close(done)) => {
+                    self.closing = Some(done);
+                    self.stop();
+                    if self.session.is_none() {
+                        self.closed();
+                    }
+                }
+                None => {}
+            }
+            if self.closing.is_none() {
+                self.follow_demand();
+            }
+        }
+    }
+
+    fn settings(&self) -> Settings {
+        self.app.state::<crate::AppState>().settings()
+    }
+
+    /// Show the state: to the windows, and in the tray. Neither waits for the main thread.
+    fn publish(&mut self) {
+        {
+            let mut shared = self.engine.state.lock().unwrap();
+            if *shared == self.state {
+                return;
+            }
+            shared.clone_from(&self.state);
+        }
+        let _ = self.app.emit("engine", &self.state);
+        crate::tray::update_later(&self.app, self.state.shown());
+    }
+
+    fn running(&mut self, session: Option<LiveSession>) {
+        self.engine
+            .running
+            .store(session.is_some(), Ordering::Release);
+        if session.is_none() {
+            *self.engine.meters.lock().unwrap() = None;
+        }
+        self.session = session;
     }
 
     fn sender(&self) -> Sender {
-        let app = self.app.clone();
+        let commands = self.engine.commands.clone();
         Sender::new(move |message| {
-            if let Some(engine) = app.try_state::<Arc<Engine>>() {
-                engine.on_message(message);
-            }
+            let _ = commands.send(Command::Audio(message));
         })
     }
 
-    /// Start, or restart with the current settings.
-    pub fn start(&self) {
-        let mut inner = self.inner.lock().unwrap();
-        if self.quitting.load(Ordering::Relaxed) {
+    fn start(&mut self) {
+        self.ready = true;
+        self.retry_at = None;
+        self.retries = 0;
+        let settings = self.settings();
+        self.state.engine = settings.engine;
+        self.state.noise = settings.enabled;
+        if let Some(session) = &self.session {
+            self.restart = true;
+            session.request_stop(self.sender(), self.id);
+            self.publish();
             return;
         }
-        if inner.session.is_some() {
-            inner.restart = true;
-            let id = inner.id;
-            if let Some(session) = &inner.session {
-                session.request_stop(self.sender(), id);
-            }
-            return;
+        // A missing model shows at once, not when the next call starts.
+        if self.model_path(&settings).is_none() {
+            return self.missing_model();
         }
-        self.launch(&mut inner);
+        self.state.status = Status::On;
+        self.state.message = None;
+        self.state.standby = true;
+        // `follow_demand` runs next. It opens the microphone if an app is waiting for it.
+        if !self.wanted(&settings) {
+            self.preload(&settings);
+            self.publish();
+        }
     }
 
-    fn launch(&self, inner: &mut Inner) {
-        inner.restart = false;
-        inner.id += 1;
-        inner.meters = None;
-        let app = &self.app;
-        let settings = app.state::<crate::AppState>().settings();
-        let data_dir = app.path().app_data_dir().unwrap_or_default();
-        inner.state.engine = settings.engine;
-        // With noise cancellation off the voice passes through: no model needed.
-        let model = if settings.enabled {
-            let Some(model) = crate::model::find(&data_dir, settings.engine) else {
-                inner.state.status = Status::Error;
-                inner.state.message = Some("Download the voice model to turn on Hush AI.".into());
-                self.publish(inner);
-                return;
-            };
-            model
+    fn stop(&mut self) {
+        self.ready = false;
+        self.restart = false;
+        self.retries = 0;
+        self.retry_at = None;
+        self.demand.forget();
+        if let Some(session) = &self.session {
+            session.request_stop(self.sender(), self.id);
         } else {
-            std::path::PathBuf::new()
-        };
-        let (input, notice) = input_selection(&settings);
-        let output = output_selection(&settings);
-        let mut audio = audio_settings(&settings, model, true);
-        // Noise cancellation off still feeds Hush AI Microphone: the voice passes through, so
-        // apps keep hearing you without changing their microphone.
+            self.off();
+        }
+    }
+
+    fn off(&mut self) {
+        self.state.status = Status::Off;
+        self.state.message = None;
+        self.state.standby = false;
+        self.publish();
+    }
+
+    /// Ready, with the microphone closed.
+    fn stand_by(&mut self) {
+        self.retries = 0;
+        self.retry_at = None;
+        self.state.status = Status::On;
+        self.state.message = None;
+        self.state.standby = true;
+        self.publish();
+    }
+
+    fn missing_model(&mut self) {
+        self.state.status = Status::Error;
+        self.state.standby = false;
+        self.state.message = Some("Download the voice model to turn on Hush AI.".into());
+        // Nothing to retry until the model is there: `start` is called then.
+        self.ready = false;
+        self.publish();
+    }
+
+    fn wanted(&mut self, settings: &Settings) -> bool {
+        let translating = self
+            .app
+            .state::<Arc<crate::translate::Translator>>()
+            .is_on(crate::conversation::Side::Me);
+        let recording = self.app.state::<Arc<crate::recorder::Recorder>>().is_on();
+        let always = !settings.on_demand || translating || recording;
+        let in_use = endpoints::in_use(Own::Microphone);
+        self.state.in_use = in_use == Some(true);
+        self.demand.wants(in_use, always, Instant::now())
+    }
+
+    /// Open the microphone when an app uses Hush AI Microphone, and close it afterwards.
+    fn follow_demand(&mut self) {
+        if !self.ready || self.restart {
+            return;
+        }
+        let settings = self.settings();
+        let wanted = self.wanted(&settings);
+        match (&self.session, wanted) {
+            (None, true) => {
+                if self.retry_at.is_none_or(|at| Instant::now() >= at) {
+                    self.retry_at = None;
+                    self.launch(&settings);
+                }
+            }
+            (Some(session), false) if self.state.status != Status::Starting => {
+                session.request_stop(self.sender(), self.id);
+            }
+            // The app gave up while Hush had trouble with a device: nothing to report any more.
+            (None, false) if !self.state.standby => self.stand_by(),
+            _ => {}
+        }
+        // The windows also show whether an app listens.
+        self.publish();
+    }
+
+    /// The model file, or an empty path when none is needed: with noise cancellation off the
+    /// voice passes through.
+    fn model_path(&self, settings: &Settings) -> Option<PathBuf> {
+        if !settings.enabled {
+            return Some(PathBuf::new());
+        }
+        let data_dir = self.app.path().app_data_dir().unwrap_or_default();
+        crate::model::find(&data_dir, settings.engine)
+    }
+
+    /// The session's settings. Noise cancellation off still feeds Hush AI Microphone: the voice
+    /// passes through, so apps keep hearing you without changing their microphone.
+    fn audio(&self, settings: &Settings, model: PathBuf) -> AudioSettings {
+        let mut audio = audio_settings(settings, model, true);
         audio.bypass = !settings.enabled;
-        inner.state.noise = settings.enabled;
+        audio
+    }
+
+    /// Load the model now, so the first call does not wait for it.
+    fn preload(&mut self, settings: &Settings) {
+        if self.preloading || !settings.enabled {
+            return;
+        }
+        let Some(path) = self.model_path(settings) else {
+            return;
+        };
+        let audio = self.audio(settings, path);
+        let model = self.model.clone();
+        self.preloading = true;
+        let commands = self.engine.commands.clone();
+        let _ = thread::Builder::new()
+            .name("hush-preload".into())
+            .spawn(move || {
+                if let Err(error) = live_io::preload(&audio, &model) {
+                    log::warn!("Cannot load the voice model early: {error:#}");
+                }
+                let _ = commands.send(Command::Audio(Message::Preloaded));
+            });
+    }
+
+    fn launch(&mut self, settings: &Settings) {
+        self.restart = false;
+        self.id += 1;
+        self.state.engine = settings.engine;
+        self.state.noise = settings.enabled;
+        let Some(model) = self.model_path(settings) else {
+            return self.missing_model();
+        };
+        let app = &self.app;
+        let (input, notice) = match microphone(settings.input.as_deref()) {
+            Ok(found) => found,
+            Err(error) => {
+                return self.failed(&format!("{error:#}"));
+            }
+        };
+        let output = output_selection(settings);
+        let mut audio = self.audio(settings, model);
+        audio.preloaded = Some(self.model.clone());
         // Live Translate can switch on at any time during this session.
         let translator = app
             .state::<Arc<crate::translate::Translator>>()
@@ -226,105 +509,82 @@ impl Engine {
             .clone();
         let (tap, link) = crate::translate::tap(translator.flag(crate::conversation::Side::Me));
         audio.translate = Some(tap);
-        if let Some(stop) = inner.translate_stop.take() {
+        let buses = app.state::<crate::audio::bus::Buses>();
+        audio.voice = Some(buses.me.clone());
+        // With noise cancellation off the microphone passes through as it is, and the meeting
+        // app removes the echo itself.
+        if settings.echo && settings.enabled {
+            match buses.speakers.subscribe(1.0) {
+                Ok(far) => audio.far_end = Some(far),
+                Err(error) => log::warn!("No echo removal: {error:#}"),
+            }
+        }
+        if let Some(stop) = self.translate_stop.take() {
             stop.store(true, Ordering::Release);
         }
         let stop = Arc::new(AtomicBool::new(false));
-        inner.translate_stop = Some(stop.clone());
+        self.translate_stop = Some(stop.clone());
         let worker_app = app.clone();
         let _ = thread::Builder::new()
             .name("hush-translate".into())
             .spawn(move || {
                 crate::translate::run(worker_app, link, stop, crate::conversation::Side::Me)
             });
-        inner.state.status = Status::Starting;
-        inner.state.message = notice;
-        self.closed.store(false, Ordering::Relaxed);
-        match live_io::start(input, output, audio, self.sender(), inner.id) {
-            Ok(session) => inner.session = Some(session),
-            Err(error) => {
-                inner.state.status = Status::Error;
-                inner.state.message = Some(explain(&format!("{error:#}")));
+        self.state.status = Status::Starting;
+        self.state.standby = false;
+        self.state.message = notice;
+        match live_io::start(input, output, audio, self.sender(), self.id) {
+            Ok(session) => {
+                self.running(Some(session));
+                self.publish();
             }
-        }
-        self.publish(inner);
-    }
-
-    /// Turn off. The session fades out and closes its devices on its own thread.
-    pub fn stop(&self) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.restart = false;
-        inner.retries = 0;
-        let id = inner.id;
-        if let Some(session) = &inner.session {
-            session.request_stop(self.sender(), id);
-        } else {
-            inner.state.status = Status::Off;
-            inner.state.message = None;
-            self.publish(&inner);
+            Err(error) => self.failed(&format!("{error:#}")),
         }
     }
 
-    /// Stop for good before the app exits, and wait briefly for the devices to close.
-    pub fn shutdown(&self) {
-        self.quitting.store(true, Ordering::Relaxed);
-        let session = self.inner.lock().unwrap().session.take();
-        if session.is_none() {
-            return;
-        }
-        drop(session);
-        let deadline = Instant::now() + Duration::from_millis(600);
-        while Instant::now() < deadline && !self.closed.load(Ordering::Relaxed) {
-            thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    fn on_message(&self, message: Message) {
-        let mut inner = self.inner.lock().unwrap();
+    fn on_message(&mut self, message: Message) {
         match message {
-            Message::LiveStarted(id, result) if id == inner.id => match result {
+            Message::Preloaded => self.preloading = false,
+            Message::LiveStarted(id, result) if id == self.id => match result {
                 Ok((rates, meters)) => {
-                    inner.meters = Some(meters);
-                    inner.retries = 0;
-                    let state = &mut inner.state;
-                    state.status = Status::On;
-                    state.threads = rates.threads;
-                    state.input_rate = rates.input;
-                    state.model_rate = rates.model;
-                    state.output_rate = rates.output;
-                    self.publish(&inner);
+                    *self.engine.meters.lock().unwrap() = Some(meters);
+                    self.retries = 0;
+                    self.state.status = Status::On;
+                    self.state.standby = false;
+                    self.state.threads = rates.threads;
+                    self.state.input_rate = rates.input;
+                    self.state.model_rate = rates.model;
+                    self.state.output_rate = rates.output;
+                    self.publish();
                 }
                 Err(error) => {
-                    inner.session = None;
-                    inner.meters = None;
-                    inner.state.status = Status::Error;
-                    inner.state.message = Some(explain(&error));
-                    self.publish(&inner);
-                    drop(inner);
-                    self.retry_later();
+                    self.running(None);
+                    self.closed();
+                    self.failed(&error);
                 }
             },
-            Message::LiveStopped(id, report) if id == inner.id => {
-                if !report.devices_closed {
-                    return;
-                }
-                self.closed.store(true, Ordering::Relaxed);
-                inner.session = None;
-                inner.meters = None;
-                if let Some(stop) = inner.translate_stop.take() {
+            // The report without closed devices only says that they take long.
+            Message::LiveStopped(id, report) if id == self.id && report.devices_closed => {
+                self.running(None);
+                if let Some(stop) = self.translate_stop.take() {
                     stop.store(true, Ordering::Release);
                 }
-                if inner.restart && !self.quitting.load(Ordering::Relaxed) {
-                    self.launch(&mut inner);
-                    return;
-                }
-                self.stopped(inner, report);
+                self.closed();
+                self.stopped(report);
             }
             _ => {}
         }
     }
 
-    fn stopped(&self, mut inner: std::sync::MutexGuard<'_, Inner>, report: StopReport) {
+    /// The devices are closed: tell who waits for that.
+    fn closed(&mut self) {
+        if let Some(done) = self.closing.take() {
+            *self.model.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            let _ = done.send(());
+        }
+    }
+
+    fn stopped(&mut self, report: StopReport) {
         if let Some(stats) = report.stats {
             log::info!(
                 "Stopped ({:?}): {} frames, {} input and {} output samples dropped, {} underrun",
@@ -335,60 +595,64 @@ impl Engine {
                 stats.output_underrun_samples
             );
         }
-        if report.reason == StopReason::Requested {
-            inner.state.status = Status::Off;
-            inner.state.message = None;
-            self.publish(&inner);
-            return;
+        if self.restart {
+            // `follow_demand` opens the next session with the new settings.
+            self.restart = false;
+            let settings = self.settings();
+            if self.model_path(&settings).is_none() {
+                return self.missing_model();
+            }
+            if !self.wanted(&settings) {
+                self.preload(&settings);
+                self.stand_by();
+            }
+        } else if report.reason != StopReason::Requested {
+            self.failed(reason_text(report.reason));
+        } else if self.ready {
+            self.stand_by();
+        } else {
+            self.off();
         }
-        inner.state.status = Status::Error;
-        inner.state.message = Some(reason_text(report.reason).into());
-        self.publish(&inner);
-        drop(inner);
-        self.retry_later();
     }
 
-    /// After a device error, try again while Hush is set up (the microphone always works):
-    /// after 2, 4 and 8 seconds, then every 15 seconds.
-    fn retry_later(&self) {
-        let delay = {
-            let mut inner = self.inner.lock().unwrap();
-            inner.retries += 1;
-            Duration::from_secs(match inner.retries {
-                1 => 2,
-                2 => 4,
-                3 => 8,
-                _ => 15,
-            })
+    /// After a device error, try again while an app needs the microphone: after 2, 4 and 8
+    /// seconds, then every 15 seconds.
+    fn failed(&mut self, error: &str) {
+        self.restart = false;
+        self.retries += 1;
+        let delay = match self.retries {
+            1 => 2,
+            2 => 4,
+            3 => 8,
+            _ => 15,
         };
-        let app = self.app.clone();
-        thread::spawn(move || {
-            thread::sleep(delay);
-            let Some(engine) = app.try_state::<Arc<Engine>>() else {
-                return;
-            };
-            let wanted = app.state::<crate::AppState>().settings().onboarded;
-            let state = engine.state();
-            if wanted && state.status == Status::Error && !engine.is_running() {
-                engine.start();
-            }
-        });
+        self.retry_at = Some(Instant::now() + Duration::from_secs(delay));
+        self.state.status = Status::Error;
+        self.state.standby = false;
+        self.state.message = Some(explain(error));
+        self.publish();
     }
 }
 
-fn input_selection(settings: &Settings) -> (Selection, Option<String>) {
-    let Some(name) = &settings.input else {
-        return (Selection::Default, None);
-    };
-    match devices::discover(true).and_then(|list| list.named(name)) {
-        Ok(selection) => (selection, None),
-        Err(_) => (
-            Selection::Default,
-            Some(format!(
-                "{name} is not connected. Using the system microphone."
-            )),
-        ),
+/// The microphone to open for a choice (`None` follows the system), and a notice when it is not
+/// the chosen one. Never Hush's own microphone.
+pub fn microphone(choice: Option<&str>) -> eyre::Result<(Selection, Option<String>)> {
+    let named = |name: &str| devices::discover(true).and_then(|list| list.named(name));
+    let mut notice = None;
+    if let Some(name) = choice.filter(|name| !endpoints::is_virtual(name)) {
+        if let Ok(selection) = named(name) {
+            return Ok((selection, None));
+        }
+        notice = Some(format!(
+            "{name} is not connected. Using the system microphone."
+        ));
     }
+    let selection = match endpoints::real_microphone() {
+        Follow::Default => Selection::Default,
+        Follow::Named(name) => named(&name)?,
+        Follow::Nothing => return Err(eyre::eyre!("No real microphone is connected")),
+    };
+    Ok((selection, notice))
 }
 
 fn output_selection(settings: &Settings) -> Selection {
@@ -421,6 +685,9 @@ pub fn audio_settings(settings: &Settings, model: PathBuf, virtual_mic: bool) ->
         prefill: 1,
         virtual_mic,
         translate: None,
+        far_end: None,
+        voice: None,
+        preloaded: None,
     }
 }
 
@@ -493,44 +760,96 @@ pub fn offline_model(app: &AppHandle, rate: u32) -> eyre::Result<OfflineModel> {
 }
 
 /// Reads meters 20 times per second while a window shows them; otherwise sleeps.
-fn meter_loop(engine: std::sync::Weak<Engine>) {
+fn meter_loop(app: AppHandle, engine: std::sync::Weak<Engine>) {
     let mut last: Option<(u64, Instant)> = None;
     loop {
         let Some(engine) = engine.upgrade() else {
             return;
         };
-        if engine.viewers.load(Ordering::Relaxed) == 0 {
+        let meters = if engine.viewers.load(Ordering::Relaxed) == 0 {
+            None
+        } else {
+            engine.meters.lock().unwrap().clone()
+        };
+        let Some(meters) = meters else {
             last = None;
             drop(engine);
             thread::sleep(Duration::from_millis(250));
             continue;
-        }
-        let meters = engine.inner.lock().unwrap().meters.clone();
-        if let Some(meters) = meters {
-            let reading = meters.take();
-            let now = Instant::now();
-            let load = match last {
-                Some((busy, at)) if now > at => {
-                    (reading.busy_ns.saturating_sub(busy) as f64
-                        / now.duration_since(at).as_nanos() as f64) as f32
-                }
-                _ => 0.0,
-            };
-            last = Some((reading.busy_ns, now));
-            let _ = engine.app.emit(
-                "meters",
-                Meters {
-                    input: reading.input_peak.min(1.0),
-                    output: reading.output_peak.min(1.0),
-                    load,
-                    dropped: reading.stats.input_dropped_samples
-                        + reading.stats.output_underrun_samples,
-                },
-            );
-        } else {
-            last = None;
-        }
+        };
+        let reading = meters.take();
+        let now = Instant::now();
+        let load = match last {
+            Some((busy, at)) if now > at => {
+                (reading.busy_ns.saturating_sub(busy) as f64
+                    / now.duration_since(at).as_nanos() as f64) as f32
+            }
+            _ => 0.0,
+        };
+        last = Some((reading.busy_ns, now));
+        let _ = app.emit(
+            "meters",
+            Meters {
+                input: reading.input_peak.min(1.0),
+                output: reading.output_peak.min(1.0),
+                load,
+                dropped: reading.stats.input_dropped_samples
+                    + reading.stats.output_underrun_samples,
+            },
+        );
         drop(engine);
         thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_microphone_opens_for_an_app_and_closes_after_it() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut demand = Demand::default();
+        assert!(!demand.wants(Some(false), false, at(0)), "no app: closed");
+        assert!(demand.wants(Some(true), false, at(1000)));
+        // An app that closes the microphone and opens it again does not restart the session.
+        assert!(demand.wants(Some(false), false, at(2000)));
+        assert!(demand.wants(Some(true), false, at(3000)));
+        assert!(demand.wants(Some(false), false, at(6900)));
+        assert!(!demand.wants(Some(false), false, at(7000)), "held 4 s");
+        assert!(!demand.wants(Some(false), false, at(60_000)));
+    }
+
+    #[test]
+    fn the_microphone_stays_open_when_asked_or_when_the_system_cannot_tell() {
+        let now = Instant::now();
+        assert!(Demand::default().wants(None, false, now));
+        assert!(Demand::default().wants(Some(false), true, now));
+        let mut demand = Demand::default();
+        assert!(demand.wants(Some(true), false, now));
+        demand.forget();
+        assert!(!demand.wants(Some(false), false, now));
+    }
+
+    #[test]
+    fn the_tray_shows_pass_through_as_off_and_standby_as_on() {
+        let mut state = EngineState {
+            status: Status::On,
+            message: None,
+            engine: Model::DeepFilter,
+            noise: true,
+            standby: true,
+            in_use: false,
+            threads: 1,
+            input_rate: 0,
+            model_rate: 0,
+            output_rate: 0,
+        };
+        assert_eq!(state.shown(), Status::On);
+        state.noise = false;
+        assert_eq!(state.shown(), Status::Off);
+        state.status = Status::Error;
+        assert_eq!(state.shown(), Status::Error);
     }
 }

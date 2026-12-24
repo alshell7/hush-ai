@@ -6,6 +6,16 @@
 #[path = "../src/audio/audio_io.rs"]
 mod audio_io;
 #[allow(dead_code)]
+#[path = "../src/audio/bus.rs"]
+mod bus;
+#[allow(dead_code)]
+#[path = "../src/audio/echo.rs"]
+mod echo;
+#[cfg(target_os = "macos")]
+#[allow(dead_code, unused_imports)]
+#[path = "../src/audio/endpoints.rs"]
+mod endpoints;
+#[allow(dead_code)]
 #[path = "../src/audio/live_io.rs"]
 mod live_io;
 #[cfg(target_os = "linux")]
@@ -70,6 +80,9 @@ fn main() -> Result<()> {
         prefill: 2,
         virtual_mic: false,
         translate: None,
+        far_end: None,
+        voice: None,
+        preloaded: None,
     };
     let mut input_name = None;
     let mut output_name = None;

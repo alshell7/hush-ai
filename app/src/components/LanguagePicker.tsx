@@ -31,7 +31,7 @@ export function LanguagePicker({ label, value, onChange, compact = false }: { la
     <Select className="w-full min-w-0" aria-label={label} value={value} onChange={(next) => next && onChange(String(next))}>
       <Label className="sr-only">{label}</Label>
       <Select.Trigger className={`${compact ? "h-9" : "h-11"} rounded-2xl bg-white/80 pl-3`}>
-        <Select.Value className={`truncate ${compact ? "text-[12.5px]" : "text-[13.5px]"} font-[560]`} />
+        <Select.Value className={`truncate ${compact ? "text-[13px]" : "text-[14px]"} font-[560]`} />
         <Select.Indicator />
       </Select.Trigger>
       <Select.Popover className="max-h-[320px] rounded-2xl">

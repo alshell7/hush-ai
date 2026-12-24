@@ -1,6 +1,7 @@
 // One small app store shared by every component of a window. Updates come from backend
 // events; components read slices with `useApp`.
 import { useSyncExternalStore } from "react";
+import { toast } from "../components/Toast";
 import { api, isTauri, on, type Devices, type EngineState, type Models, type Platform, type Settings, type VmicInfo } from "./ipc";
 
 export interface AppStore {
@@ -57,7 +58,7 @@ export async function startStore() {
   // Subscribe first, then read the snapshot, so no state change falls in between.
   await Promise.all([
     on("engine", (engine) => setStore({ engine })),
-    on("settings", (settings) => setStore({ settings })),
+    on("settings", (settings) => setStore({ settings: withPending(settings) })),
     on("models", (models) => setStore({ models })),
   ]);
   const snapshot = await api.snapshot();
@@ -94,8 +95,35 @@ export async function refreshVmic() {
   }
 }
 
-export async function saveSettings(patch: Partial<Settings>) {
-  const current = state.settings;
-  if (current) setStore({ settings: { ...current, ...patch } });
-  setStore({ settings: await api.updateSettings(patch) });
+/** Changes on their way to the backend, oldest first. */
+const pending: Partial<Settings>[] = [];
+
+/** The backend's settings with the changes it has not seen yet, so a switch that was just
+ * pressed never jumps back for a moment. */
+function withPending(settings: Settings): Settings {
+  return Object.assign({}, settings, ...pending);
 }
+
+/** Show a change at once and send it. If it fails, say so and go back to what the backend has. */
+async function change(patch: Partial<Settings>, send: () => Promise<unknown>) {
+  pending.push(patch);
+  if (state.settings) setStore({ settings: { ...state.settings, ...patch } });
+  let error: unknown = null;
+  try {
+    await send();
+  } catch (e) {
+    error = e;
+  }
+  pending.splice(pending.indexOf(patch), 1);
+  if (error !== null) toast(String(error), "error");
+  // The backend answers in order, but a later change may still be on its way.
+  if (error !== null || pending.length === 0) {
+    const latest = (await api.snapshot().catch(() => null))?.settings;
+    if (latest) setStore({ settings: withPending(latest) });
+  }
+}
+
+export const saveSettings = (patch: Partial<Settings>) => change(patch, () => api.updateSettings(patch));
+
+/** Turn noise cancellation on or off. */
+export const setEnabled = (enabled: boolean) => change({ enabled }, () => api.setEnabled(enabled));

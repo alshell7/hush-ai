@@ -2,15 +2,19 @@
 // virtual devices.
 //
 // Structure follows Apple's NullAudio sample ("Creating an Audio Server Driver Plug-in"):
-// one plug-in object and two devices, no controls:
+// one plug-in object and two devices:
 // - Hush AI Microphone: one input stream, 48 kHz mono float32. Audio comes from the Hush app
 //   through the shared-memory ring HushMicShared in ../shared.h.
 // - Hush AI Speaker: one output stream, 48 kHz stereo float32. Meeting apps play into it; the
-//   plug-in mixes each IO cycle to mono and appends it to the ring HushSpeakerShared.
+//   plug-in mixes each IO cycle to mono and appends it to the ring HushSpeakerShared. It has a
+//   volume and a mute control, so the volume keys work while it is the Mac's output.
+// Both devices show only while Hush runs (presence.h).
 // The IO path only copies samples: no inference, no locks, no allocation, no system calls.
 
 #include <CoreAudio/AudioServerPlugIn.h>
+#include <dispatch/dispatch.h>
 #include <mach/mach_time.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -22,6 +26,7 @@
 #include <os/log.h>
 #include "../shared.h"
 #include "../ring.h"
+#include "presence.h"
 
 enum {
     kObjectID_PlugIn = kAudioObjectPlugInObject,
@@ -29,6 +34,8 @@ enum {
     kObjectID_Stream = 3,
     kObjectID_SpeakerDevice = 4, /* Hush AI Speaker */
     kObjectID_SpeakerStream = 5,
+    kObjectID_SpeakerVolume = 6,
+    kObjectID_SpeakerMute = 7,
 };
 
 #define kDevice_Name "Hush AI Microphone"
@@ -39,7 +46,9 @@ enum {
 #define kSpeaker_ModelUID "HushAISpeaker_ModelUID"
 #define kManufacturer "Hush"
 #define kZeroTimeStampPeriod 16384u
-
+#define kVolume_MinDB (-64.0f)
+/* Seconds between looks at the app's beat. */
+#define kPresence_Every 2
 
 static pthread_mutex_t gStateMutex = PTHREAD_MUTEX_INITIALIZER;
 static AudioServerPlugInHostRef gHost = NULL;
@@ -62,6 +71,14 @@ static HushRingReader gReader;
 static UInt64 gTimeJumps, gReads;
 static Float64 gLastTime = -1;
 static os_log_t gLog;
+/* Volume 0 to 1 and mute of the speaker, guarded by gStateMutex; the IO thread reads gGain. */
+static Float32 gVolume = 1.0f;
+static bool gMuted = false, gVolumeDirty = false;
+static _Atomic float gGain = 1.0f;
+/* Whether the devices show, and what that follows. gPresence is used on one queue only. */
+static _Atomic bool gVisible = true;
+static HushPresence gPresence;
+static dispatch_source_t gTimer;
 
 // ---------------------------------------------------------------------------------------------
 // Shared memory
@@ -107,6 +124,8 @@ static void OpenShared(void) {
     os_log(gLog, "shared memory ready");
 }
 
+static void PublishGain(void);
+
 static void OpenSpeakerShared(void) {
     if (gSpeakerShared) return;
     HushSpeakerShared *shared = MapShared(HUSH_SPEAKER_SHM_NAME, sizeof(HushSpeakerShared));
@@ -122,7 +141,91 @@ static void OpenSpeakerShared(void) {
         shared->magic = HUSH_SPEAKER_MAGIC;
     }
     gSpeakerShared = shared;
+    PublishGain();
     os_log(gLog, "speaker shared memory ready");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Volume. The slider is linear in the square root of the level range, like Apple's own devices,
+// so its middle sounds about half as loud.
+
+static Float32 ScalarToDB(Float32 s) {
+    return kVolume_MinDB * (1.0f - sqrtf(s < 0 ? 0 : s > 1 ? 1 : s));
+}
+
+static Float32 DBToScalar(Float32 db) {
+    Float32 x = 1.0f - (db < kVolume_MinDB ? kVolume_MinDB : db > 0 ? 0 : db) / kVolume_MinDB;
+    return x * x;
+}
+
+// Give the current volume to the IO thread and to the app. Call with gStateMutex held.
+static void PublishGain(void) {
+    float gain = gMuted || gVolume <= 0 ? 0.0f : powf(10.0f, ScalarToDB(gVolume) / 20.0f);
+    atomic_store(&gGain, gain);
+    if (!gSpeakerShared) return;
+    uint32_t bits;
+    memcpy(&bits, &gain, sizeof(bits));
+    atomic_store((_Atomic uint32_t *)&gSpeakerShared->volume_gain, bits);
+    atomic_store((_Atomic uint32_t *)&gSpeakerShared->volume_set, 1);
+}
+
+// Tell Core Audio that properties of an object changed.
+static void Changed(AudioObjectID obj, UInt32 count, const AudioObjectPropertySelector *selectors) {
+    if (!gHost || !gHost->PropertiesChanged) return;
+    AudioObjectPropertyAddress a[4];
+    for (UInt32 i = 0; i < count && i < 4; i++)
+        a[i] = (AudioObjectPropertyAddress){selectors[i], kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    gHost->PropertiesChanged(gHost, obj, count, a);
+}
+
+static void Store(CFStringRef key, Float32 value) {
+    if (!gHost || !gHost->WriteToStorage) return;
+    CFNumberRef number = CFNumberCreate(NULL, kCFNumberFloat32Type, &value);
+    gHost->WriteToStorage(gHost, key, number);
+    CFRelease(number);
+}
+
+static Float32 Stored(CFStringRef key, Float32 otherwise) {
+    if (!gHost || !gHost->CopyFromStorage) return otherwise;
+    CFPropertyListRef data = NULL;
+    Float32 value = otherwise;
+    if (gHost->CopyFromStorage(gHost, key, &data) == 0 && data) {
+        if (CFGetTypeID(data) == CFNumberGetTypeID()) CFNumberGetValue(data, kCFNumberFloat32Type, &value);
+        CFRelease(data);
+    }
+    return value;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Presence: every 2 seconds on a queue of its own, never on an IO thread.
+
+static double Seconds(void) { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; }
+
+static bool Look(void) {
+    HushMicShared *shared = gShared;
+    if (!shared) return true;
+    bool managed = gPresence.managed;
+    bool visible = hush_presence(&gPresence, atomic_load((_Atomic uint32_t *)&shared->app_beat),
+                                 atomic_load((_Atomic uint32_t *)&shared->writer_pid), Seconds());
+    if (gPresence.managed && !managed) Store(CFSTR("managed"), 1.0f);
+    return visible;
+}
+
+static void Tick(void *context) {
+    (void)context;
+    bool visible = Look();
+    if (atomic_exchange(&gVisible, visible) != visible) {
+        os_log(gLog, "Hush %{public}s: devices %{public}s", visible ? "runs" : "is gone", visible ? "shown" : "hidden");
+        AudioObjectPropertySelector lists[] = {kAudioPlugInPropertyDeviceList, kAudioObjectPropertyOwnedObjects};
+        Changed(kObjectID_PlugIn, 2, lists);
+    }
+    // Keep the volume for the next start, but not at every step of a drag.
+    pthread_mutex_lock(&gStateMutex);
+    bool dirty = gVolumeDirty;
+    gVolumeDirty = false;
+    Float32 volume = gVolume;
+    pthread_mutex_unlock(&gStateMutex);
+    if (dirty) Store(CFSTR("volume"), volume);
 }
 
 // Append the mix of one IO cycle (interleaved stereo) to the speaker ring as mono. The speaker's
@@ -136,8 +239,10 @@ static void WriteSpeaker(const float *in, UInt32 frames) {
         frames = HUSH_SPEAKER_CAPACITY;
     }
     uint64_t w = atomic_load_explicit((_Atomic uint64_t *)&shared->write_pos, memory_order_relaxed);
+    bool app = atomic_load_explicit((_Atomic uint32_t *)&shared->app_applies_volume, memory_order_relaxed) != 0;
+    float half = 0.5f * (app ? 1.0f : atomic_load_explicit(&gGain, memory_order_relaxed));
     for (UInt32 i = 0; i < frames; i++) {
-        float v = 0.5f * (in[2 * i] + in[2 * i + 1]);
+        float v = half * (in[2 * i] + in[2 * i + 1]);
         v = v != v ? 0.0f : v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
         shared->samples[(w + i) & (HUSH_SPEAKER_CAPACITY - 1)] = v;
     }
@@ -178,6 +283,13 @@ static OSStatus PutU32(UInt32 value, UInt32 size, UInt32 *outSize, void *out) {
     RETURN_IF(size < sizeof(UInt32), kAudioHardwareBadPropertySizeError);
     *(UInt32 *)out = value;
     *outSize = sizeof(UInt32);
+    return 0;
+}
+
+static OSStatus PutF32(Float32 value, UInt32 size, UInt32 *outSize, void *out) {
+    RETURN_IF(size < sizeof(Float32), kAudioHardwareBadPropertySizeError);
+    *(Float32 *)out = value;
+    *outSize = sizeof(Float32);
     return 0;
 }
 
@@ -272,6 +384,22 @@ static Boolean HasProperty(AudioServerPlugInDriverRef d, AudioObjectID obj, pid_
             return obj == kObjectID_Device ? InputScope(a) : OutputScope(a);
         }
         return false;
+    case kObjectID_SpeakerVolume:
+    case kObjectID_SpeakerMute:
+        switch (a->mSelector) {
+        case kAudioObjectPropertyBaseClass: case kAudioObjectPropertyClass:
+        case kAudioObjectPropertyOwner: case kAudioObjectPropertyOwnedObjects:
+        case kAudioControlPropertyScope: case kAudioControlPropertyElement:
+            return true;
+        case kAudioLevelControlPropertyScalarValue: case kAudioLevelControlPropertyDecibelValue:
+        case kAudioLevelControlPropertyDecibelRange:
+        case kAudioLevelControlPropertyConvertScalarToDecibels:
+        case kAudioLevelControlPropertyConvertDecibelsToScalar:
+            return obj == kObjectID_SpeakerVolume;
+        case kAudioBooleanControlPropertyValue:
+            return obj == kObjectID_SpeakerMute;
+        }
+        return false;
     case kObjectID_Stream:
     case kObjectID_SpeakerStream:
         switch (a->mSelector) {
@@ -297,7 +425,10 @@ static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID o
             a->mSelector == kAudioDevicePropertyNominalSampleRate) ||
            ((obj == kObjectID_Stream || obj == kObjectID_SpeakerStream) && (a->mSelector == kAudioStreamPropertyVirtualFormat ||
                                         a->mSelector == kAudioStreamPropertyPhysicalFormat ||
-                                        a->mSelector == kAudioStreamPropertyIsActive));
+                                        a->mSelector == kAudioStreamPropertyIsActive)) ||
+           (obj == kObjectID_SpeakerVolume && (a->mSelector == kAudioLevelControlPropertyScalarValue ||
+                                               a->mSelector == kAudioLevelControlPropertyDecibelValue)) ||
+           (obj == kObjectID_SpeakerMute && a->mSelector == kAudioBooleanControlPropertyValue);
     return 0;
 }
 
@@ -337,14 +468,14 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID obj,
         case kAudioObjectPropertyOwnedObjects:
         case kAudioPlugInPropertyDeviceList: {
             AudioObjectID ids[] = {kObjectID_Device, kObjectID_SpeakerDevice};
-            return PutObjects(ids, 2, size, outSize, out);
+            return PutObjects(ids, atomic_load(&gVisible) ? 2 : 0, size, outSize, out);
         }
         case kAudioPlugInPropertyTranslateUIDToDevice: {
             RETURN_IF(qSize != sizeof(CFStringRef) || !q, kAudioHardwareBadPropertySizeError);
             const char *uids[] = {kDevice_UID, kSpeaker_UID};
             AudioObjectID devices[] = {kObjectID_Device, kObjectID_SpeakerDevice};
             AudioObjectID found = kAudioObjectUnknown;
-            for (int i = 0; i < 2; i++) {
+            for (int i = 0; i < 2 && atomic_load(&gVisible); i++) {
                 CFStringRef uid = CFStringCreateWithCString(NULL, uids[i], kCFStringEncodingUTF8);
                 if (CFStringCompare(*(const CFStringRef *)q, uid, 0) == kCFCompareEqualTo) found = devices[i];
                 CFRelease(uid);
@@ -395,8 +526,9 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID obj,
         case kAudioObjectPropertyOwnedObjects:
         case kAudioDevicePropertyStreams: {
             if (speaker) {
-                AudioObjectID ids[] = {kObjectID_SpeakerStream};
-                return PutObjects(ids, a->mScope == kAudioObjectPropertyScopeInput ? 0 : 1, size, outSize, out);
+                AudioObjectID ids[] = {kObjectID_SpeakerStream, kObjectID_SpeakerVolume, kObjectID_SpeakerMute};
+                UInt32 count = a->mSelector == kAudioObjectPropertyOwnedObjects ? 3 : 1;
+                return PutObjects(ids, a->mScope == kAudioObjectPropertyScopeInput ? 0 : count, size, outSize, out);
             }
             AudioObjectID ids[] = {kObjectID_Stream};
             bool output = a->mScope == kAudioObjectPropertyScopeOutput;
@@ -406,7 +538,10 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID obj,
             AudioObjectID ids[] = {obj};
             return PutObjects(ids, 1, size, outSize, out);
         }
-        case kAudioObjectPropertyControlList: return PutObjects(NULL, 0, size, outSize, out);
+        case kAudioObjectPropertyControlList: {
+            AudioObjectID ids[] = {kObjectID_SpeakerVolume, kObjectID_SpeakerMute};
+            return PutObjects(ids, speaker ? 2 : 0, size, outSize, out);
+        }
         case kAudioDevicePropertyPreferredChannelsForStereo: {
             RETURN_IF(size < 2 * sizeof(UInt32), kAudioHardwareBadPropertySizeError);
             ((UInt32 *)out)[0] = 1;
@@ -422,6 +557,41 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID obj,
             *outSize = sizeof(AudioChannelLayout);
             return 0;
         }
+        }
+        break;
+    }
+    case kObjectID_SpeakerVolume:
+    case kObjectID_SpeakerMute: {
+        bool mute = obj == kObjectID_SpeakerMute;
+        pthread_mutex_lock(&gStateMutex);
+        Float32 volume = gVolume;
+        bool muted = gMuted;
+        pthread_mutex_unlock(&gStateMutex);
+        switch (a->mSelector) {
+        case kAudioObjectPropertyBaseClass:
+            return PutU32(mute ? kAudioBooleanControlClassID : kAudioLevelControlClassID, size, outSize, out);
+        case kAudioObjectPropertyClass:
+            return PutU32(mute ? kAudioMuteControlClassID : kAudioVolumeControlClassID, size, outSize, out);
+        case kAudioObjectPropertyOwner: return PutU32(kObjectID_SpeakerDevice, size, outSize, out);
+        case kAudioObjectPropertyOwnedObjects: return PutObjects(NULL, 0, size, outSize, out);
+        case kAudioControlPropertyScope: return PutU32(kAudioObjectPropertyScopeOutput, size, outSize, out);
+        case kAudioControlPropertyElement: return PutU32(kAudioObjectPropertyElementMain, size, outSize, out);
+        case kAudioBooleanControlPropertyValue: return PutU32(muted, size, outSize, out);
+        case kAudioLevelControlPropertyScalarValue: return PutF32(volume, size, outSize, out);
+        case kAudioLevelControlPropertyDecibelValue: return PutF32(ScalarToDB(volume), size, outSize, out);
+        case kAudioLevelControlPropertyDecibelRange: {
+            RETURN_IF(size < sizeof(AudioValueRange), kAudioHardwareBadPropertySizeError);
+            ((AudioValueRange *)out)->mMinimum = kVolume_MinDB;
+            ((AudioValueRange *)out)->mMaximum = 0;
+            *outSize = sizeof(AudioValueRange);
+            return 0;
+        }
+        case kAudioLevelControlPropertyConvertScalarToDecibels:
+            RETURN_IF(size < sizeof(Float32), kAudioHardwareBadPropertySizeError);
+            return PutF32(ScalarToDB(*(Float32 *)out), size, outSize, out);
+        case kAudioLevelControlPropertyConvertDecibelsToScalar:
+            RETURN_IF(size < sizeof(Float32), kAudioHardwareBadPropertySizeError);
+            return PutF32(DBToScalar(*(Float32 *)out), size, outSize, out);
         }
         break;
     }
@@ -483,6 +653,35 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID obj,
                    ? 0 : kAudioDeviceUnsupportedFormatError;
     }
     if (stream && a->mSelector == kAudioStreamPropertyIsActive) return 0;
+    if (obj == kObjectID_SpeakerVolume && (a->mSelector == kAudioLevelControlPropertyScalarValue ||
+                                           a->mSelector == kAudioLevelControlPropertyDecibelValue)) {
+        RETURN_IF(size != sizeof(Float32), kAudioHardwareBadPropertySizeError);
+        Float32 v = *(const Float32 *)data;
+        RETURN_IF(v != v, kAudioHardwareIllegalOperationError);
+        if (a->mSelector == kAudioLevelControlPropertyDecibelValue) v = DBToScalar(v);
+        v = v < 0 ? 0 : v > 1 ? 1 : v;
+        pthread_mutex_lock(&gStateMutex);
+        bool changed = v != gVolume;
+        gVolume = v;
+        gVolumeDirty |= changed;
+        PublishGain();
+        pthread_mutex_unlock(&gStateMutex);
+        AudioObjectPropertySelector values[] = {kAudioLevelControlPropertyScalarValue, kAudioLevelControlPropertyDecibelValue};
+        if (changed) Changed(obj, 2, values);
+        return 0;
+    }
+    if (obj == kObjectID_SpeakerMute && a->mSelector == kAudioBooleanControlPropertyValue) {
+        RETURN_IF(size != sizeof(UInt32), kAudioHardwareBadPropertySizeError);
+        bool muted = *(const UInt32 *)data != 0;
+        pthread_mutex_lock(&gStateMutex);
+        bool changed = muted != gMuted;
+        gMuted = muted;
+        PublishGain();
+        pthread_mutex_unlock(&gStateMutex);
+        AudioObjectPropertySelector values[] = {kAudioBooleanControlPropertyValue};
+        if (changed) Changed(obj, 1, values);
+        return 0;
+    }
     return kAudioHardwareUnknownPropertyError;
 }
 
@@ -606,10 +805,21 @@ static OSStatus Initialize(AudioServerPlugInDriverRef d, AudioServerPlugInHostRe
     mach_timebase_info(&timebase);
     Float64 hostClockHz = 1e9 * (Float64)timebase.denom / (Float64)timebase.numer;
     gHostTicksPerFrame = hostClockHz / HUSH_MIC_RATE;
+    Float32 volume = Stored(CFSTR("volume"), 1.0f);
+    gPresence.managed = Stored(CFSTR("managed"), 0.0f) != 0;
     pthread_mutex_lock(&gStateMutex);
+    gVolume = volume >= 0 && volume <= 1 ? volume : 1.0f;
     OpenShared();
     OpenSpeakerShared();
     pthread_mutex_unlock(&gStateMutex);
+    atomic_store(&gVisible, Look());
+    gTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_queue_create("com.hush.mic.presence", NULL));
+    if (gTimer) {
+        dispatch_source_set_timer(gTimer, dispatch_time(DISPATCH_TIME_NOW, kPresence_Every * NSEC_PER_SEC),
+                                  kPresence_Every * NSEC_PER_SEC, NSEC_PER_SEC / 2);
+        dispatch_source_set_event_handler_f(gTimer, Tick);
+        dispatch_resume(gTimer);
+    }
     return 0;
 }
 

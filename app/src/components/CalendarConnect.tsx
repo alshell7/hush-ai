@@ -26,7 +26,7 @@ export function CalendarConnect({ open, onClose, adding = false }: { open: boole
     <AnimatePresence>
       {open && (
         <motion.div className="fixed inset-0 z-40 grid place-items-center p-5" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-          <div className="absolute inset-0 bg-[rgba(30,27,24,.24)] backdrop-blur-[3px]" onClick={onClose} />
+          <div className="absolute inset-0 bg-[rgba(30,27,24,.24)]" onClick={onClose} />
           <motion.div
             role="dialog"
             aria-label="Connect Google Calendar"
@@ -34,7 +34,7 @@ export function CalendarConnect({ open, onClose, adding = false }: { open: boole
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.98 }}
             transition={{ type: "spring", stiffness: 360, damping: 30 }}
-            className="relative w-full max-w-[760px] overflow-hidden rounded-[30px] bg-[#fdfcfa]"
+            className="sheet relative w-full max-w-[760px] overflow-hidden"
             style={{ boxShadow: "var(--h-shadow-3)" }}
           >
             <div className="pointer-events-none absolute -left-24 -top-28 h-64 w-64 rounded-full opacity-60 blur-3xl" style={{ background: "var(--h-opal)" }} />
@@ -114,7 +114,7 @@ function ConnectBody({ onClose, adding }: { onClose: () => void; adding: boolean
           </div>
         </div>
         <CalendarGuide />
-        <p className="flex items-start gap-1.5 text-[11.5px] leading-snug text-muted">
+        <p className="flex items-start gap-1.5 text-[12px] leading-snug text-muted">
           <LockIcon size={14} className="mt-px shrink-0" />
           The address stays on this computer. Hush reads it straight from Google and never sees your account.
         </p>
@@ -160,8 +160,7 @@ function ConnectBody({ onClose, adding }: { onClose: () => void; adding: boolean
                     onKeyDown={(e) => e.key === "Enter" && check(manual)}
                     placeholder="…or paste it here"
                     spellCheck={false}
-                    className="h-10 min-w-0 flex-1 rounded-xl bg-white/80 px-3 text-[12.5px] outline-none placeholder:text-faint focus:bg-white"
-                    style={{ boxShadow: "inset 0 0 0 1px var(--h-line-2)", userSelect: "text" }}
+                    className="field h-10 min-w-0 flex-1 text-[13px]"
                   />
                   <button className="btn btn-soft btn-sm h-10" disabled={!manual.trim()} onClick={() => check(manual)}>
                     Check
@@ -173,21 +172,21 @@ function ConnectBody({ onClose, adding }: { onClose: () => void; adding: boolean
               <motion.div key="checking" {...fade} className="flex h-[92px] items-center gap-3 rounded-2xl bg-white px-4" style={{ boxShadow: "inset 0 0 0 1px var(--h-line)" }}>
                 <Spinner />
                 <div>
-                  <div className="text-[13.5px] font-semibold">Checking with Google…</div>
-                  <div className="text-[11.5px] text-muted">{maskAddress(state.address)}</div>
+                  <div className="text-[14px] font-semibold">Checking with Google…</div>
+                  <div className="text-[12px] text-muted">{maskAddress(state.address)}</div>
                 </div>
               </motion.div>
             )}
             {state.kind === "found" && (
               <motion.div key="found" {...fade} className="space-y-3">
                 <motion.div layout className="rounded-2xl bg-white p-4" style={{ boxShadow: "inset 0 0 0 1px rgba(31,157,114,.35), 0 10px 26px -18px rgba(31,157,114,.8)" }}>
-                  <div className="flex items-center gap-2 text-[13.5px] font-semibold">
+                  <div className="flex items-center gap-2 text-[14px] font-semibold">
                     <span className="grid h-6 w-6 place-items-center rounded-full bg-green text-white">
                       <CheckIcon size={14} draw />
                     </span>
                     {state.preview.name ?? state.preview.source}
                   </div>
-                  <div className="mt-1.5 text-[12.5px] text-ink-2">
+                  <div className="mt-1.5 text-[13px] text-ink-2">
                     {state.preview.meetings} {state.preview.meetings === 1 ? "event" : "events"} this week · {state.preview.calls} with a call link
                   </div>
                   {state.preview.next && (
@@ -212,7 +211,7 @@ function ConnectBody({ onClose, adding }: { onClose: () => void; adding: boolean
             )}
             {state.kind === "error" && (
               <motion.div key="error" {...fade} className="space-y-2">
-                <div className="rounded-2xl bg-[#fdecea] px-3.5 py-3 text-[12.5px] leading-snug text-red">{state.message}</div>
+                <div className="rounded-2xl bg-[#fdecea] px-3.5 py-3 text-[13px] leading-snug text-red">{state.message}</div>
                 <div className="flex gap-2">
                   <button className="btn btn-soft btn-sm" onClick={() => check(state.address)}>
                     Try again
@@ -244,7 +243,7 @@ function Step({ n, title, children }: { n: number; title: string; children?: Rea
         {n}
       </span>
       <div>
-        <div className="text-[13.5px] font-[600] leading-6">{title}</div>
+        <div className="text-[14px] font-[600] leading-6">{title}</div>
         {children}
       </div>
     </li>
@@ -337,10 +336,10 @@ function CalendarGuide() {
   );
 
   return (
-    <div ref={scope} className="relative h-[232px] overflow-hidden rounded-[14px] bg-white" style={{ boxShadow: "0 0 0 1px rgba(30,27,24,.08), 0 14px 30px -20px rgba(30,27,24,.5)" }} aria-hidden>
+    <div ref={scope} className="relative h-[232px] overflow-hidden rounded-xl bg-white" style={{ boxShadow: "0 0 0 1px rgba(30,27,24,.08), 0 14px 30px -20px rgba(30,27,24,.5)" }} aria-hidden>
       <div className="flex h-7 items-center gap-1.5 border-b border-line px-2.5">
         <img src={GOOGLE_CALENDAR_LOGO} alt="" width={13} height={13} />
-        <span className="text-[10.5px] font-semibold" style={{ color: "#3c4043" }}>
+        <span className="text-[11px] font-semibold" style={{ color: "#3c4043" }}>
           Settings
         </span>
       </div>

@@ -2,7 +2,8 @@
 //!
 //! Callbacks use mono f32 samples at their configured device rates. Optional rate conversion
 //! runs on the inference worker, with continuous filter history. `push` and `read`
-//! do not allocate, lock, perform I/O, or run inference. Start and stop on a control thread.
+//! do not allocate, lock, perform I/O, or run inference. `push` wakes the worker, which sleeps
+//! while there is nothing to do. Start and stop on a control thread.
 
 use crate::Enhancer;
 use eyre::{ensure, Result};
@@ -13,9 +14,12 @@ use std::{
         atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
         Arc,
     },
-    thread::{self, JoinHandle},
+    thread::{self, JoinHandle, Thread},
     time::{Duration, Instant},
 };
+
+/// The worker looks for a stop request at least this often, even without a wake-up.
+const IDLE_WAIT: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy)]
 struct InputSample {
@@ -122,6 +126,8 @@ pub struct LiveInput {
     producer: Producer<InputSample>,
     next: u64,
     counters: Arc<Counters>,
+    /// The worker, to wake when samples arrive.
+    worker: Thread,
 }
 
 impl LiveInput {
@@ -144,6 +150,8 @@ impl LiveInput {
         self.counters
             .input_peak
             .fetch_max(peak(samples), Ordering::Relaxed);
+        // One semaphore signal: it never waits for the worker.
+        self.worker.unpark();
         accepted
     }
 
@@ -272,7 +280,8 @@ impl LiveOutput {
 /// Owns the inference thread. Shutdown may block while a frame finishes; use a control thread.
 pub struct LiveWorker {
     counters: Arc<Counters>,
-    thread: Option<JoinHandle<()>>,
+    /// Returns the model when it stops, unless the model failed.
+    thread: Option<JoinHandle<Option<Box<dyn Enhancer>>>>,
 }
 
 impl LiveWorker {
@@ -457,7 +466,7 @@ impl LiveWorker {
                     let _ = started_tx.send(status);
                     match result {
                         Ok(guard) => guard,
-                        Err(_) => return,
+                        Err(_) => return None,
                     }
                 };
                 let mut frame_in =
@@ -506,7 +515,7 @@ impl LiveWorker {
                                     .is_err()
                                 {
                                     shared.failed.store(true, Ordering::Relaxed);
-                                    return;
+                                    return None;
                                 } else {
                                     dry.extend(&frame_in[..frame]);
                                     let target = if shared.original.load(Ordering::Relaxed) {
@@ -574,9 +583,12 @@ impl LiveWorker {
                                 shared.frames_processed.fetch_add(1, Ordering::Release);
                             }
                         }
-                        Err(_) => thread::sleep(Duration::from_millis(1)),
+                        // Nothing to do until the next callback wakes this thread. A wake-up
+                        // between the pop and here is not lost: `park` then returns at once.
+                        Err(_) => thread::park_timeout(IDLE_WAIT),
                     }
                 }
+                Some(Box::new(denoiser).into_boxed())
             })?;
         if let Err(error) = started_rx
             .recv()
@@ -584,9 +596,11 @@ impl LiveWorker {
             .and_then(|result| result)
         {
             counters.stopped.store(true, Ordering::Release);
+            thread.thread().unpark();
             let _ = thread.join();
             eyre::bail!("Inference-thread scheduling failed: {error}");
         }
+        let worker = thread.thread().clone();
         Ok((
             Self {
                 counters: counters.clone(),
@@ -596,6 +610,7 @@ impl LiveWorker {
                 producer: input_tx,
                 next: 0,
                 counters: counters.clone(),
+                worker,
             },
             LiveOutput {
                 consumer: output_rx,
@@ -615,14 +630,24 @@ impl LiveWorker {
     pub fn stats(&self) -> LiveStats {
         snapshot(&self.counters)
     }
+
+    /// Stop, and get the model back for the next session: loading it again takes much longer
+    /// than starting a worker. `None` if the model failed. Starting a worker resets the model.
+    pub fn finish(mut self) -> Option<Box<dyn Enhancer>> {
+        self.join()
+    }
+
+    fn join(&mut self) -> Option<Box<dyn Enhancer>> {
+        self.counters.stopped.store(true, Ordering::Release);
+        let thread = self.thread.take()?;
+        thread.thread().unpark();
+        thread.join().ok().flatten()
+    }
 }
 
 impl Drop for LiveWorker {
     fn drop(&mut self) {
-        self.counters.stopped.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.join();
     }
 }
 

@@ -1,6 +1,10 @@
 //! User settings, stored as JSON in the app's config folder.
+use crate::{
+    recorder::{MeetingRule, Prompt, RecordAuto},
+    transcribe::Service,
+};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 /// The noise-cancellation model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +110,10 @@ pub struct Settings {
     pub threads: usize,
     /// Windows: run inference with "Pro Audio" priority (MMCSS).
     pub audio_priority: bool,
+    /// Open the microphone only while an app uses Hush AI Microphone.
+    pub on_demand: bool,
+    /// Take what the speakers play out of the microphone.
+    pub echo: bool,
     pub check_updates: bool,
     pub tray_hint_shown: bool,
     /// Turn noise cancellation on before calendar meetings that have a call link.
@@ -121,6 +129,8 @@ pub struct Settings {
     /// Live Translate: the language you speak, and the one the other side hears (BCP-47).
     pub translate_from: String,
     pub translate_to: String,
+    /// Which Gemini model translates, as Google names it.
+    pub translate_model: String,
     /// Ask before Live Translate starts sending your voice to Google.
     pub translate_ask: bool,
     /// Keep conversations (both languages) on this computer.
@@ -132,10 +142,33 @@ pub struct Settings {
     pub listen_voice: Hear,
     /// Where Hush plays their voice; `None` follows the system default.
     pub listen_output: Option<String>,
+    /// How loud Hush plays their voice, in percent; up to 200 for quiet callers.
+    pub listen_volume: u32,
+    /// macOS: Hush's devices were the system's when Hush quit; make them that again.
+    pub adopt_microphone: bool,
+    pub adopt_speaker: bool,
     pub talk_mode: TalkMode,
     pub overlay: Overlay,
     /// Keep Hush's windows out of screenshots, screen sharing and recordings.
     pub hide_from_capture: bool,
+    /// Which calls Hush records by itself.
+    pub record_auto: RecordAuto,
+    /// The user knows to tell the others that they are recorded.
+    pub record_notice: bool,
+    /// Days until a recording is deleted; 0 keeps them.
+    pub record_keep_days: u32,
+    /// Transcribe each recording and make its insights when it ends.
+    pub record_process: bool,
+    /// Who transcribes and writes the insights.
+    pub record_service: Service,
+    /// Use the stronger, dearer model for insights.
+    pub insight_strong: bool,
+    /// The prompt for every meeting without its own.
+    pub insight_prompt: String,
+    /// The user's own prompts.
+    pub prompts: Vec<Prompt>,
+    /// What is different for single meetings, by their series.
+    pub meeting_rules: BTreeMap<String, MeetingRule>,
 }
 
 impl Default for Settings {
@@ -154,6 +187,8 @@ impl Default for Settings {
             quality: Quality::Light,
             threads: 0,
             audio_priority: true,
+            on_demand: true,
+            echo: true,
             check_updates: true,
             tray_hint_shown: false,
             calendar_auto: true,
@@ -163,15 +198,28 @@ impl Default for Settings {
             calendar_sync: 5,
             translate_from: "en".into(),
             translate_to: "es".into(),
+            translate_model: crate::translate::DEFAULT_MODEL.into(),
             translate_ask: true,
             translate_history: true,
             listen: true,
             listen_clean: Clean::Full,
             listen_voice: Hear::VoiceOver,
             listen_output: None,
+            listen_volume: 100,
+            adopt_microphone: false,
+            adopt_speaker: false,
             talk_mode: TalkMode::Both,
             overlay: Overlay::Notch,
             hide_from_capture: false,
+            record_auto: RecordAuto::Off,
+            record_notice: false,
+            record_keep_days: 0,
+            record_process: false,
+            record_service: Service::Google,
+            insight_strong: false,
+            insight_prompt: crate::insights::DEFAULT.into(),
+            prompts: Vec::new(),
+            meeting_rules: BTreeMap::new(),
         }
     }
 }

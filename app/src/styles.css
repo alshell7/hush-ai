@@ -9,7 +9,7 @@
   --h-ink: #1e1b18;
   --h-ink-2: #4a453f;
   --h-muted: #736c63;
-  --h-faint: #aaa398;
+  --h-faint: #8f877c;
   --h-paper: #fbfaf7;
   --h-card: rgba(255, 255, 255, 0.74);
   --h-card-strong: rgba(255, 255, 255, 0.9);
@@ -38,8 +38,11 @@
 
   --h-ease: cubic-bezier(0.2, 0.9, 0.1, 1);
   --h-ease-soft: cubic-bezier(0.32, 0.72, 0, 1);
-  --h-radius-card: 26px;
-  --h-radius-tile: 18px;
+  /* Corners step down with depth, so a shape inside another follows its curve. Things you
+     press or type one line in are pills. */
+  --h-radius-sheet: 28px;
+  --h-radius-card: 24px;
+  --h-radius-tile: 16px;
 
   /* HeroUI semantic colors, mapped to the Hush palette */
   --background: #fbfaf7;
@@ -72,6 +75,19 @@
 
   --font-sans: "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   color-scheme: light;
+}
+
+/* Tailwind's own corner scale: HeroUI makes "2xl" 24px and "3xl" 36px, rounder than the cards
+   around them. */
+@theme {
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-3xl: 22px;
+  --radius-4xl: 28px;
 }
 
 @theme inline {
@@ -128,176 +144,241 @@ button {
   -webkit-tap-highlight-color: transparent;
 }
 
-:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
 }
 
 /* ------------------------------------------------------------------ Surfaces */
 
-/* Static aurora behind the main window. Painted once; nothing animates behind glass. */
-.aurora {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(42% 46% at 6% 0%, rgba(255, 196, 176, 0.55), transparent 70%),
-    radial-gradient(36% 40% at 62% -6%, rgba(255, 224, 166, 0.5), transparent 72%),
-    radial-gradient(40% 50% at 104% 30%, rgba(155, 230, 224, 0.42), transparent 70%),
-    radial-gradient(44% 46% at 30% 108%, rgba(201, 242, 212, 0.5), transparent 70%),
-    radial-gradient(30% 34% at 92% 104%, rgba(255, 201, 218, 0.38), transparent 70%),
-    var(--h-paper);
-}
+/* In the components layer, so a utility on the element (a size, a color) wins over these. */
+@layer components {
+  /* Static aurora behind the main window. Painted once; nothing animates behind glass. */
+  .aurora {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(42% 46% at 6% 0%, rgba(255, 196, 176, 0.55), transparent 70%),
+      radial-gradient(36% 40% at 62% -6%, rgba(255, 224, 166, 0.5), transparent 72%),
+      radial-gradient(40% 50% at 104% 30%, rgba(155, 230, 224, 0.42), transparent 70%),
+      radial-gradient(44% 46% at 30% 108%, rgba(201, 242, 212, 0.5), transparent 70%),
+      radial-gradient(30% 34% at 92% 104%, rgba(255, 201, 218, 0.38), transparent 70%),
+      var(--h-paper);
+  }
 
-.aurora::after {
-  /* Fine grain keeps large gradients from banding. */
-  content: "";
-  position: absolute;
-  inset: 0;
-  opacity: 0.35;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.12 0 0 0 0 0.1 0 0 0 0 0.09 0 0 0 0.05 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
-}
+  .aurora::after {
+    /* Fine grain keeps large gradients from banding. */
+    content: "";
+    position: absolute;
+    inset: 0;
+    opacity: 0.35;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.12 0 0 0 0 0.1 0 0 0 0 0.09 0 0 0 0.05 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  }
 
-.glass {
-  background: var(--h-card);
-  border-radius: var(--h-radius-card);
-  box-shadow: var(--h-inner), var(--h-shadow-2);
-  -webkit-backdrop-filter: blur(22px) saturate(1.5);
-  backdrop-filter: blur(22px) saturate(1.5);
-  position: relative;
-}
+  .glass {
+    background: var(--h-card);
+    border-radius: var(--h-radius-card);
+    /* No backdrop blur: only the smooth aurora is behind it, which looks the same blurred, and a
+       blur is computed again for every frame of a level meter on the card. */
+    box-shadow: var(--h-inner), var(--h-shadow-2);
+    position: relative;
+  }
 
-.glass::before {
-  /* Hairline edge: bright on top, darker at the bottom, like light on glass. */
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding: 1px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.95), rgba(30, 27, 24, 0.07));
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
-  pointer-events: none;
-}
+  .glass::before {
+    /* Hairline edge: bright on top, darker at the bottom, like light on glass. */
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.95), rgba(30, 27, 24, 0.07));
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+  }
 
-.tile {
-  background: rgba(255, 255, 255, 0.66);
-  border: 1px solid var(--h-line);
-  border-radius: var(--h-radius-tile);
-}
+  .tile {
+    background: rgba(255, 255, 255, 0.66);
+    border: 1px solid var(--h-line);
+    border-radius: var(--h-radius-tile);
+  }
 
-.opal-text {
-  background: linear-gradient(100deg, #e8735a, #d99a1e 40%, #1f9d72 75%, #178f8a);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
+  /* Dialogs and panels over the window */
+  .sheet {
+    background: #fdfcfa;
+    border-radius: var(--h-radius-sheet);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.9), var(--h-shadow-3);
+  }
 
-.eyebrow {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--h-muted);
-}
+  /* Text fields */
+  .field {
+    background: rgba(255, 255, 255, 0.85);
+    border-radius: 999px;
+    padding-inline: 14px;
+    outline: none;
+    box-shadow: inset 0 0 0 1px var(--h-line-2);
+    transition: box-shadow 0.18s, background-color 0.18s;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  textarea.field {
+    border-radius: var(--h-radius-tile);
+  }
+  .field::placeholder {
+    color: var(--h-faint);
+  }
+  /* The field shows its own focus, softer than the ring on buttons. */
+  .field:focus-visible,
+  .field input:focus-visible {
+    outline: none;
+  }
+  .field:focus,
+  .field:focus-within {
+    background: #fff;
+    box-shadow: inset 0 0 0 1.5px rgba(30, 27, 24, 0.34);
+  }
 
-/* ------------------------------------------------------------------ Controls */
+  /* The small white square an icon sits on */
+  .icon-tile {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+    background: #fff;
+    box-shadow: inset 0 0 0 1px var(--h-line), 0 2px 5px -2px rgba(30, 27, 24, 0.1);
+  }
 
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 40px;
-  padding: 0 18px;
-  border-radius: 999px;
-  font-size: 14px;
-  font-weight: 560;
-  letter-spacing: -0.005em;
-  white-space: nowrap;
-  cursor: pointer;
-  border: 0;
-  transition:
-    transform 0.18s var(--h-ease),
-    background-color 0.2s,
-    box-shadow 0.2s,
-    opacity 0.2s;
-}
-.btn:active:not(:disabled) {
-  transform: scale(0.96);
-}
-.btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.btn-primary {
-  background: var(--h-ink);
-  color: #fff;
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.18) inset, 0 8px 20px -10px rgba(30, 27, 24, 0.7);
-}
-.btn-primary:hover:not(:disabled) {
-  background: #36312c;
-}
-.btn-soft {
-  background: rgba(30, 27, 24, 0.06);
-  color: var(--h-ink);
-}
-.btn-soft:hover:not(:disabled) {
-  background: rgba(30, 27, 24, 0.1);
-}
-.btn-ghost {
-  background: transparent;
-  color: var(--h-ink-2);
-}
-.btn-ghost:hover:not(:disabled) {
-  background: rgba(30, 27, 24, 0.06);
-}
-.btn-opal {
-  background: var(--h-opal-strong);
-  color: var(--h-ink);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.7) inset, 0 10px 24px -12px rgba(232, 115, 90, 0.7);
-}
-.btn-sm {
-  height: 32px;
-  padding: 0 14px;
-  font-size: 13px;
-}
-.btn-icon {
-  width: 36px;
-  height: 36px;
-  padding: 0;
-}
+  /* A row in a list of conversations or recordings */
+  .row-item {
+    border-radius: var(--h-radius-tile);
+    cursor: pointer;
+    transition: background-color 0.18s, box-shadow 0.18s;
+  }
+  .row-item:hover {
+    background: rgba(255, 255, 255, 0.6);
+  }
+  .row-item[aria-current="true"] {
+    background: #fff;
+    box-shadow: inset 0 0 0 1px var(--h-line), 0 3px 8px -4px rgba(30, 27, 24, 0.12);
+  }
 
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 560;
-  background: rgba(30, 27, 24, 0.05);
-  color: var(--h-ink-2);
-}
+  .opal-text {
+    background: linear-gradient(100deg, #e8735a, #d99a1e 40%, #1f9d72 75%, #178f8a);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
 
-.dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 99px;
-  background: currentColor;
-}
+  .eyebrow {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: -0.003em;
+    color: var(--h-muted);
+  }
 
-.link {
-  color: var(--h-ink);
-  text-decoration: underline;
-  text-decoration-color: rgba(30, 27, 24, 0.25);
-  text-underline-offset: 3px;
-  cursor: pointer;
-}
-.link:hover {
-  text-decoration-color: currentColor;
+  /* ------------------------------------------------------------------ Controls */
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 40px;
+    padding: 0 18px;
+    border-radius: 999px;
+    font-size: 14px;
+    font-weight: 560;
+    letter-spacing: -0.005em;
+    white-space: nowrap;
+    cursor: pointer;
+    border: 0;
+    transition:
+      transform 0.18s var(--h-ease),
+      background-color 0.2s,
+      box-shadow 0.2s,
+      opacity 0.2s;
+  }
+  .btn:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .btn-primary {
+    background: var(--h-ink);
+    color: #fff;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.18) inset, 0 8px 20px -10px rgba(30, 27, 24, 0.7);
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: #36312c;
+  }
+  .btn-soft {
+    background: rgba(30, 27, 24, 0.06);
+    color: var(--h-ink);
+  }
+  .btn-soft:hover:not(:disabled) {
+    background: rgba(30, 27, 24, 0.1);
+  }
+  .btn-ghost {
+    background: transparent;
+    color: var(--h-ink-2);
+  }
+  .btn-ghost:hover:not(:disabled) {
+    background: rgba(30, 27, 24, 0.06);
+  }
+  .btn-opal {
+    background: var(--h-opal-strong);
+    color: var(--h-ink);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.7) inset, 0 10px 24px -12px rgba(232, 115, 90, 0.7);
+  }
+  .btn-sm {
+    height: 32px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+  .btn-icon {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 560;
+    background: rgba(30, 27, 24, 0.05);
+    color: var(--h-ink-2);
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 99px;
+    background: currentColor;
+  }
+
+  .link {
+    color: var(--h-ink);
+    text-decoration: underline;
+    text-decoration-color: rgba(30, 27, 24, 0.25);
+    text-underline-offset: 3px;
+    cursor: pointer;
+  }
+  .link:hover {
+    text-decoration-color: currentColor;
+  }
 }
 
 /* Window drag region (frameless windows) */
@@ -317,13 +398,52 @@ button {
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+/* Content fades out at an edge that hides more of it, instead of showing a scrollbar. */
+@property --fade-top {
+  syntax: "<length>";
+  initial-value: 0px;
+  inherits: false;
+}
+@property --fade-bottom {
+  syntax: "<length>";
+  initial-value: 0px;
+  inherits: false;
+}
 .scroll {
+  --fade-bottom: 28px;
   overflow-y: auto;
   scrollbar-width: none;
-  /* Content fades out at the bottom edge instead of showing a scrollbar. */
-  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 28px), transparent);
-  mask-image: linear-gradient(180deg, #000 calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(180deg, transparent, #000 var(--fade-top) calc(100% - var(--fade-bottom)), transparent);
+  mask-image: linear-gradient(180deg, transparent, #000 var(--fade-top) calc(100% - var(--fade-bottom)), transparent);
   padding-bottom: 20px;
+}
+@supports (animation-timeline: scroll(self)) {
+  .scroll {
+    --fade-bottom: 0px;
+    animation: h-fade-edges linear both;
+    animation-timeline: scroll(self);
+  }
+}
+@keyframes h-fade-edges {
+  0% {
+    --fade-top: 0px;
+    --fade-bottom: 28px;
+  }
+  12% {
+    --fade-top: 28px;
+  }
+  88% {
+    --fade-bottom: 28px;
+  }
+  100% {
+    --fade-top: 28px;
+    --fade-bottom: 0px;
+  }
+}
+/* A column of cards: room for their shadows, down to the edges of the window. */
+.scroll-cards {
+  margin: 0 -20px -20px -16px;
+  padding: 0 20px 24px 16px;
 }
 .scroll::-webkit-scrollbar {
   display: none;
@@ -393,7 +513,9 @@ button {
 }
 .nm-scroll {
   animation: nm-scroll 6s linear infinite;
-  will-change: transform;
+}
+.nm:not([data-run="true"]) * {
+  animation-play-state: paused;
 }
 @keyframes nm-float {
   0% {
@@ -429,6 +551,31 @@ button {
   }
 }
 
+/* The window is behind another one (a call, usually): decorations hold still. */
+html[data-rest="true"] *:not(.scroll),
+html[data-rest="true"] *::before,
+html[data-rest="true"] *::after {
+  animation-play-state: paused !important;
+}
+
+/* Volume of their voice */
+.volume {
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #9fe8b8, #6fd9d1) 0 / var(--fill, 50%) 100% no-repeat, rgba(30, 27, 24, 0.1);
+  cursor: pointer;
+}
+.volume::-webkit-slider-thumb {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 99px;
+  background: #fff;
+  box-shadow: 0 0 0 1px var(--h-line-2), 0 2px 6px rgba(30, 27, 24, 0.22);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -452,14 +599,15 @@ html.notch body {
   inherits: false;
 }
 
-/* A black island with a slowly turning Hush-hue rim. The rim only turns while something is
-   live, so an idle notch costs nothing. */
+/* A black island with a Hush-hue rim. The rim turns once when something goes live, then holds
+   still: a gradient that turns for a whole call is painted again for every frame, over the
+   video, and warms the computer. */
 .notch-rim {
   --notch-angle: 0deg;
-  background: conic-gradient(from var(--notch-angle), #ffc4b0, #ffe0a6, #c9f2d4, #9be6e0, #b9c8ff, #ffc4b0);
+  background: conic-gradient(from var(--notch-angle), #ffc4b0, #ffe0a6, #c9f2d4, #9be6e0, #ffc9da, #ffc4b0);
 }
 .notch-rim[data-live="true"] {
-  animation: notch-turn 6s linear infinite;
+  animation: notch-turn 1.8s var(--h-ease-soft) 1;
 }
 .notch-rim[data-live="false"] {
   background: rgba(255, 255, 255, 0.08);

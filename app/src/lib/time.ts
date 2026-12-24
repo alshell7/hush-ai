@@ -50,3 +50,27 @@ export function useNow(every = 15_000) {
   }, [every]);
   return now;
 }
+
+/** Whether the window shows. What needs the microphone stops when it does not. */
+export function useVisible() {
+  const [visible, setVisible] = useState(() => document.visibilityState === "visible");
+  useEffect(() => {
+    const update = () => setVisible(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  return visible;
+}
+
+const longDay = new Intl.DateTimeFormat(undefined, { weekday: "long" });
+const fullDate = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long" });
+
+/** "Today", "Yesterday", "Monday", "3 October". */
+export function pastDay(ms: number, now: number) {
+  const start = (t: number) => new Date(t).setHours(0, 0, 0, 0);
+  const days = Math.round((start(now) - start(ms)) / 86_400_000);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  if (days < 7) return longDay.format(ms);
+  return fullDate.format(ms);
+}

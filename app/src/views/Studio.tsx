@@ -9,7 +9,7 @@ import { toast } from "../components/Toast";
 import { features, mediaUrl, useFeatures, type StudioResult } from "../lib/features";
 import { isTauri, on } from "../lib/ipc";
 import { useApp } from "../lib/store";
-
+import { useVisible } from "../lib/time";
 // What Symphonia decodes: no Opus yet.
 const FORMATS = ["wav", "mp3", "m4a", "aac", "flac", "ogg", "oga", "mp4", "mov", "aif", "aiff", "caf", "mkv"];
 
@@ -93,7 +93,7 @@ export function Studio() {
       </AnimatePresence>
       <AnimatePresence>
         {over && view !== "empty" && (
-          <motion.div className="absolute inset-3 z-10 grid place-items-center rounded-[22px] bg-white/85 backdrop-blur-sm" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+          <motion.div className="absolute inset-3 z-10 grid place-items-center rounded-3xl bg-white/85" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
             <div className="text-center text-[15px] font-semibold">Drop to clean up this file instead</div>
           </motion.div>
         )}
@@ -111,14 +111,17 @@ function RecordPanel({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
 
   // The level shows while the panel is open; it reads the microphone as it is.
+  const visible = useVisible();
   useEffect(() => {
+    // Never keep the microphone open behind a closed window.
+    if (!visible) return;
     features.studioMonitor(true, mic).catch(() => undefined);
     const stop = on("mic-level", (v) => setLevel((old) => Math.max(v, old * 0.8)));
     return () => {
       stop.then((fn) => fn());
       features.studioMonitor(false, null).catch(() => undefined);
     };
-  }, [mic]);
+  }, [mic, visible]);
 
   const start = async () => {
     setBusy(true);
@@ -137,7 +140,7 @@ function RecordPanel({ onClose }: { onClose: () => void }) {
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 8, scale: 0.98 }}
       transition={{ type: "spring", stiffness: 380, damping: 30 }}
-      className="w-full max-w-[420px] rounded-[22px] bg-white p-4 text-left"
+      className="w-full max-w-[420px] rounded-3xl bg-white p-4 text-left"
       style={{ boxShadow: "0 0 0 1px var(--h-line), var(--h-shadow-2)" }}
     >
       <div className="mb-2 text-[14px] font-[650]">Record with</div>
@@ -145,7 +148,7 @@ function RecordPanel({ onClose }: { onClose: () => void }) {
       <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-[rgba(30,27,24,.07)]">
         <span className="h-full rounded-full transition-[width] duration-75" style={{ width: `${Math.min(100, level * 140)}%`, background: "linear-gradient(90deg,#9fe8b8,#6fd9d1)" }} />
       </div>
-      <p className="mt-2.5 text-[11.5px] leading-snug text-muted">
+      <p className="mt-2.5 text-[12px] leading-snug text-muted">
         Hush records this microphone as it is, up to 30 minutes, then cleans the recording here. Your calls and Hush AI Microphone are not affected.
       </p>
       <div className="mt-3 flex items-center gap-2">
@@ -166,9 +169,8 @@ function Empty({ over, error }: { over: boolean; error: string | null }) {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="mb-4 flex items-start justify-between gap-4">
         <div>
-          <div className="eyebrow">Studio</div>
-          <h1 className="mt-1 text-[23px] font-[650] tracking-[-0.03em]">Clean up a recording</h1>
-          <p className="mt-1 max-w-[460px] text-[13.5px] leading-snug text-muted">
+          <h1 className="text-[24px] font-[650] tracking-[-0.03em]">Clean up a recording</h1>
+          <p className="mt-1 max-w-[460px] text-[14px] leading-snug text-muted">
             Podcasts, voice notes, interviews, lectures. Hush removes the noise on this computer; nothing is uploaded.
           </p>
         </div>
@@ -176,7 +178,7 @@ function Empty({ over, error }: { over: boolean; error: string | null }) {
       <motion.div
         animate={{ scale: over ? 1.012 : 1 }}
         transition={{ type: "spring", stiffness: 300, damping: 26 }}
-        className="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-4 rounded-[24px] p-6 text-center"
+        className="relative flex min-h-0 flex-1 flex-col items-center justify-center gap-4 rounded-3xl p-6 text-center"
         style={{ background: over ? "linear-gradient(140deg, rgba(255,196,176,.35), rgba(201,242,212,.35))" : "rgba(255,255,255,.55)" }}
       >
         <svg className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden>
@@ -201,7 +203,7 @@ function Empty({ over, error }: { over: boolean; error: string | null }) {
             </motion.div>
             <div>
               <div className="text-[17px] font-[640] tracking-[-0.02em]">{over ? "Let go to clean it up" : "Drop an audio or video file here"}</div>
-              <div className="mt-1 text-[12.5px] text-muted">WAV, MP3, M4A, FLAC, OGG, or the sound of an MP4 or MOV. Long files are fine.</div>
+              <div className="mt-1 text-[13px] text-muted">WAV, MP3, M4A, FLAC, OGG, or the sound of an MP4 or MOV. Long files are fine.</div>
             </div>
           </>
         )}
@@ -214,7 +216,7 @@ function Empty({ over, error }: { over: boolean; error: string | null }) {
           </button>
         </div>
         <AnimatePresence>{recording && <RecordPanel onClose={() => setRecording(false)} />}</AnimatePresence>
-        {error && <div className="max-w-[420px] rounded-2xl bg-[#fdecea] px-3 py-2 text-[12.5px] text-red">{error}</div>}
+        {error && <div className="max-w-[420px] rounded-2xl bg-[#fdecea] px-3 py-2 text-[13px] text-red">{error}</div>}
       </motion.div>
       <ul className="mt-4 grid grid-cols-3 gap-3 text-[12px] text-ink-2">
         {[
@@ -285,7 +287,7 @@ function Working({ name, progress, eta }: { name: string; progress: number; eta:
       </div>
       <div>
         <div className="eyebrow">Cleaning up</div>
-        <div className="mt-1 max-w-[460px] truncate text-[19px] font-[640] tracking-[-0.02em]">{name}</div>
+        <div className="mt-1 max-w-[460px] truncate text-[18px] font-[640] tracking-[-0.02em]">{name}</div>
         <div className="mt-1 text-[13px] tabular-nums text-muted">
           {progress > 0 ? `${pct}%` : "Reading the file…"}
           {eta !== null && eta > 1 ? ` · about ${eta > 90 ? `${Math.round(eta / 60)} min` : `${Math.round(eta)} s`} left` : ""}
@@ -408,7 +410,7 @@ function Result({ result }: { result: StudioResult }) {
             <CheckIcon size={14} draw /> Cleaned up
           </div>
           <h1 className="mt-1 truncate text-[22px] font-[650] tracking-[-0.03em]">{result.name}</h1>
-          <p className="mt-0.5 text-[12.5px] text-muted">
+          <p className="mt-0.5 text-[13px] text-muted">
             {clock(duration)} · {result.engine} · done in {result.elapsed < 60 ? `${result.elapsed.toFixed(1)} s` : clock(result.elapsed)}
           </p>
         </div>
@@ -419,7 +421,7 @@ function Result({ result }: { result: StudioResult }) {
 
       <div className="mt-5 flex min-h-0 flex-1 flex-col justify-center">
         <Wave original={result.originalPeaks} enhanced={result.enhancedPeaks} side={side} progress={duration ? time / duration : 0} onSeek={seek} />
-        <div className="mt-2 flex justify-between text-[11.5px] tabular-nums text-muted">
+        <div className="mt-2 flex justify-between text-[12px] tabular-nums text-muted">
           <span>{clock(time)}</span>
           <span>{clock(duration)}</span>
         </div>
@@ -440,7 +442,7 @@ function Result({ result }: { result: StudioResult }) {
             onChange={setSide}
           />
         </div>
-        <span className="hidden text-[11.5px] text-faint md:inline">Space plays · A switches</span>
+        <span className="hidden text-[12px] text-muted md:inline">Space plays · A switches</span>
         <div className="flex-1" />
         {saved && isTauri && (
           <button className="btn btn-ghost btn-sm" onClick={reveal}>

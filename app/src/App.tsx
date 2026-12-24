@@ -1,8 +1,10 @@
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect } from "react";
+import { RecordAsk } from "./components/Record";
 import { Toasts, toast } from "./components/Toast";
 import { startFeatures } from "./lib/features";
 import { api, invoke, isTauri, on } from "./lib/ipc";
+import { startRecordings } from "./lib/recordings";
 import { selftest } from "./lib/selftest";
 import { startStore, useApp } from "./lib/store";
 import { startUpdateChecks } from "./lib/updater";
@@ -24,6 +26,7 @@ export function App() {
     startStore()
       .then(() => {
         startFeatures();
+        startRecordings(isOverlay);
         // Show the window only after the first frame, so it never flashes white.
         requestAnimationFrame(() => requestAnimationFrame(() => !isOverlay && api.ready()));
         if (!isOverlay) startUpdateChecks();
@@ -42,6 +45,21 @@ export function App() {
     }
   }, []);
 
+  // Decorations rest while the window is not in front.
+  useEffect(() => {
+    if (isOverlay) return;
+    const rest = () => {
+      document.documentElement.dataset.rest = String(!document.hasFocus());
+    };
+    rest();
+    window.addEventListener("focus", rest);
+    window.addEventListener("blur", rest);
+    return () => {
+      window.removeEventListener("focus", rest);
+      window.removeEventListener("blur", rest);
+    };
+  }, []);
+
   if (isWidget) return ready ? <Widget /> : null;
   if (isNotch) return ready ? <Notch /> : null;
 
@@ -55,6 +73,7 @@ export function App() {
           </motion.div>
         )}
       </AnimatePresence>
+      <RecordAsk />
       <Toasts />
     </>
   );

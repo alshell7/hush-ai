@@ -1,0 +1,629 @@
+/* The moving pictures in Settings (components/Previews.tsx). Base styles are the still picture;
+   [data-run="true"] adds the motion, which ends where the still picture is. Only transform,
+   opacity and clip-path move. */
+
+.pv {
+  position: relative;
+  overflow: hidden;
+  contain: layout paint;
+  border-radius: var(--h-radius-tile);
+  background:
+    radial-gradient(60% 90% at 0% 0%, rgba(255, 196, 176, 0.34), transparent 70%),
+    radial-gradient(60% 100% at 100% 100%, rgba(155, 230, 224, 0.34), transparent 70%), #faf7f2;
+  box-shadow: inset 0 0 0 1px var(--h-line);
+}
+.pv-caption {
+  font-size: 11px;
+  font-weight: 560;
+  line-height: 16px;
+  color: var(--h-muted);
+  white-space: nowrap;
+}
+.pv-caption b {
+  font-weight: 650;
+}
+.pv-disc {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 99px;
+  background: #fff;
+  box-shadow: 0 0 0 1px var(--h-line), 0 6px 14px -8px rgba(30, 27, 24, 0.35);
+}
+
+/* ------------------------------------------------------------------ A small computer */
+.pv-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 9px;
+  background: linear-gradient(150deg, #ffe3d6, #fdf1d4 45%, #d3f0e6);
+  box-shadow: 0 0 0 1.5px rgba(30, 27, 24, 0.75), 0 8px 18px -10px rgba(30, 27, 24, 0.5);
+}
+.pv > .pv-screen {
+  inset: 10px;
+  width: auto;
+  height: auto;
+  position: absolute;
+}
+.pv-bar {
+  position: absolute;
+  inset: auto 0 0;
+  height: 11px;
+  background: rgba(255, 255, 255, 0.72);
+}
+[data-mac="true"] > .pv-bar {
+  inset: 0 0 auto;
+  height: 9px;
+}
+.pv-window {
+  position: absolute;
+  left: 22%;
+  top: 30%;
+  width: 56%;
+  height: 46%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 5px 12px -6px rgba(30, 27, 24, 0.4);
+}
+.pv-window i {
+  border-radius: 4px;
+}
+.pv-cursor {
+  position: absolute;
+  filter: drop-shadow(0 1px 1px rgba(30, 27, 24, 0.25));
+}
+.pv-lit {
+  background: var(--h-opal-strong) !important;
+}
+
+/* ------------------------------------------------------------------ Notch or tray widget */
+.pv-choice {
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+  border-radius: 20px;
+  padding: 4px;
+  text-align: left;
+  box-shadow: inset 0 0 0 1px var(--h-line-2);
+  transition: box-shadow 0.2s, transform 0.18s var(--h-ease);
+}
+.pv-choice:hover {
+  box-shadow: inset 0 0 0 1px rgba(30, 27, 24, 0.28);
+}
+.pv-choice:active {
+  transform: scale(0.98);
+}
+.pv-choice[aria-checked="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--h-ink);
+}
+.pv-check {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  border-radius: 99px;
+  color: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--h-line-2);
+  transition: background-color 0.2s, color 0.2s, box-shadow 0.2s;
+}
+.pv-check[data-on="true"] {
+  color: #fff;
+  background: var(--h-ink);
+  box-shadow: none;
+}
+.pv-island {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 78px;
+  height: 21px;
+  margin-left: -39px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  background: #0d0c0b;
+  clip-path: inset(0 0 0 0 round 0 0 9px 9px);
+}
+.pv-island b,
+.pv-widget b {
+  width: 13px;
+  height: 7px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.24);
+}
+.pv-island b:first-of-type {
+  margin-left: auto;
+}
+.pv-widget b {
+  margin-left: auto;
+  background: rgba(30, 27, 24, 0.16);
+}
+/* The mascot is ink on the ink island: a light edge gives it a shape. */
+.pv-island svg {
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.9);
+  padding: 1px;
+}
+.pv-to-notch {
+  left: 58%;
+  top: 11px;
+}
+.pv-tray {
+  position: absolute;
+  right: 15px;
+  bottom: 1px;
+  display: grid;
+}
+[data-mac="true"] > .pv-tray {
+  bottom: auto;
+  top: 0;
+}
+.pv-widget {
+  position: absolute;
+  right: 4px;
+  bottom: 15px;
+  width: 58px;
+  display: grid;
+  gap: 4px;
+  padding: 5px 6px 6px;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 6px 14px -6px rgba(30, 27, 24, 0.45);
+  transform-origin: 72% 100%;
+}
+[data-mac="true"] > .pv-widget {
+  bottom: auto;
+  top: 12px;
+  transform-origin: 72% 0%;
+}
+.pv-widget > span {
+  display: flex;
+  align-items: center;
+}
+.pv-widget em {
+  width: 20px;
+  height: 4px;
+  border-radius: 9px;
+  background: rgba(30, 27, 24, 0.14);
+}
+.pv-to-tray {
+  right: 6px;
+  bottom: -8px;
+}
+[data-mac="true"] > .pv-to-tray {
+  bottom: auto;
+  top: 6px;
+}
+[data-run="true"] .pv-to-notch {
+  animation: pv-to-notch 2.5s var(--h-ease-soft) 2;
+}
+[data-run="true"][data-state="notch"] .pv-island {
+  animation: pv-island 2.5s var(--h-ease-soft) 2;
+}
+[data-run="true"] .pv-to-tray {
+  animation: pv-to-tray 2.5s var(--h-ease-soft) 2;
+}
+[data-run="true"] .pv-widget {
+  animation: pv-widget 2.5s var(--h-ease-soft) 2;
+}
+@keyframes pv-to-notch {
+  14%,
+  34% {
+    transform: translate(26px, 42px);
+  }
+  52%,
+  100% {
+    transform: none;
+  }
+}
+@keyframes pv-island {
+  8% {
+    clip-path: inset(0 0 0 0 round 0 0 9px 9px);
+  }
+  20%,
+  46% {
+    clip-path: inset(0 27px 17px 27px round 0 0 3px 3px);
+  }
+  62%,
+  100% {
+    clip-path: inset(0 0 0 0 round 0 0 9px 9px);
+  }
+}
+@keyframes pv-to-tray {
+  14%,
+  34% {
+    transform: translate(-46px, -22px);
+  }
+  50% {
+    transform: none;
+  }
+  54% {
+    transform: scale(0.82);
+  }
+  60%,
+  100% {
+    transform: none;
+  }
+}
+@keyframes pv-widget {
+  8% {
+    opacity: 1;
+    transform: none;
+  }
+  18%,
+  54% {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  68%,
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ------------------------------------------------------------------ Open at login */
+.pv-steps {
+  position: absolute;
+  inset: 13px 14px auto;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+.pv-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.pv-step[data-dim="true"] .pv-disc {
+  color: var(--h-faint);
+  background: rgba(255, 255, 255, 0.55);
+}
+.pv-rail {
+  position: absolute;
+  left: 16.6%;
+  right: 16.6%;
+  top: 19px;
+  height: 2px;
+  border-radius: 9px;
+  overflow: hidden;
+  background: rgba(30, 27, 24, 0.1);
+}
+.pv-rail i {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #ffae94, #ffd27a, #6fd9d1);
+  transform-origin: 0 50%;
+  transition: transform 0.5s var(--h-ease-soft);
+}
+[data-state="false"] .pv-rail i {
+  transform: scaleX(0);
+}
+[data-run="true"][data-state="true"] .pv-rail i {
+  animation: pv-rail 1.6s var(--h-ease-soft) 1;
+}
+[data-run="true"] .pv-step .pv-disc {
+  animation: pv-pop 0.55s var(--h-ease-soft) calc(var(--i) * 0.62s) 1;
+}
+@keyframes pv-rail {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes pv-pop {
+  45% {
+    transform: scale(1.12);
+  }
+}
+
+/* ------------------------------------------------------------------ Hide from screen sharing */
+.pv-shared {
+  position: absolute;
+  inset: 0;
+  transition: transform 0.45s var(--h-ease-soft), opacity 0.3s;
+}
+.pv-shared[data-hidden="true"] {
+  opacity: 0;
+  transform: translateY(-22px);
+}
+.pv-sweep {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.85) 50%, transparent 70%);
+  transform: translateX(-100%);
+}
+[data-run="true"] .pv-sweep {
+  animation: pv-sweep 1.1s ease-in-out 2;
+}
+@keyframes pv-sweep {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(100%);
+  }
+}
+
+/* ------------------------------------------------------------------ Record by itself */
+.pv-call {
+  position: absolute;
+  top: 6px;
+  bottom: 2px;
+  left: calc(var(--x) * 100%);
+  width: calc(var(--w) * 100%);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 0 1px var(--h-line), 0 5px 12px -8px rgba(30, 27, 24, 0.4);
+}
+.pv-wave {
+  position: absolute;
+  inset: 11px 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  overflow: hidden;
+}
+.pv-wave i {
+  width: 2.5px;
+  border-radius: 9px;
+  background: rgba(30, 27, 24, 0.16);
+}
+.pv-recorded {
+  clip-path: inset(0 0 0 0);
+  transition: opacity 0.25s;
+}
+.pv-recorded i {
+  background: var(--h-coral);
+}
+.pv-recorded i:nth-child(3n) {
+  background: var(--h-teal);
+}
+.pv-red {
+  position: absolute;
+  right: -3px;
+  top: -3px;
+  width: 11px;
+  height: 11px;
+  border-radius: 99px;
+  background: var(--h-red);
+  box-shadow: 0 0 0 2px #fff;
+  transition: transform 0.25s var(--h-ease), opacity 0.2s;
+}
+.pv-call[data-on="false"] .pv-recorded,
+.pv-call[data-on="false"] .pv-red {
+  opacity: 0;
+}
+.pv-call[data-on="false"] .pv-red {
+  transform: scale(0);
+}
+.pv-head {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+.pv-head i {
+  position: absolute;
+  left: -1px;
+  top: 0;
+  bottom: -4px;
+  width: 2px;
+  border-radius: 9px;
+  background: var(--h-ink);
+}
+[data-run="true"] .pv-head {
+  animation: pv-head 4s linear 1;
+}
+[data-run="true"] .pv-call[data-on="true"] .pv-recorded {
+  animation: pv-fill calc(var(--w) * 4s) linear calc(var(--x) * 4s) 1 backwards;
+}
+[data-run="true"] .pv-call[data-on="true"] .pv-red {
+  animation: pv-red 0.35s var(--h-ease-soft) calc(var(--x) * 4s) 1 backwards;
+}
+@keyframes pv-head {
+  0% {
+    opacity: 1;
+  }
+  96% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+}
+@keyframes pv-fill {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+}
+@keyframes pv-red {
+  from {
+    transform: scale(0);
+  }
+}
+
+/* ------------------------------------------------------------------ Microphone when needed */
+.pv-light {
+  position: absolute;
+  right: 6px;
+  bottom: 1.5px;
+  display: grid;
+  place-items: center;
+  width: 11px;
+  height: 8px;
+  border-radius: 9px;
+  color: #fff;
+  background: #f28a1d;
+}
+[data-mac="true"] > .pv-light {
+  bottom: auto;
+  top: 0.5px;
+}
+.pv-visit,
+[data-state="true"] .pv-light,
+[data-state="true"] .pv-open,
+[data-state="false"] .pv-closed {
+  opacity: 0;
+}
+.pv-pill {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--h-muted);
+}
+.pv-pill.pv-open {
+  color: var(--h-ink);
+}
+.pv-orange {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: #f28a1d;
+}
+[data-run="true"] .pv-visit {
+  animation: pv-visit 6s var(--h-ease-soft) 2;
+}
+[data-run="true"][data-state="true"] .pv-light,
+[data-run="true"][data-state="true"] .pv-open {
+  animation: pv-during 6s linear 2;
+}
+[data-run="true"][data-state="true"] .pv-closed {
+  animation: pv-between 6s linear 2;
+}
+@keyframes pv-visit {
+  0%,
+  12% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.86);
+  }
+  20%,
+  60% {
+    opacity: 1;
+    transform: none;
+  }
+  66%,
+  100% {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+}
+@keyframes pv-during {
+  0%,
+  19% {
+    opacity: 0;
+  }
+  22%,
+  76% {
+    opacity: 1;
+  }
+  79%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes pv-between {
+  0%,
+  19% {
+    opacity: 1;
+  }
+  22%,
+  76% {
+    opacity: 0;
+  }
+  79%,
+  100% {
+    opacity: 1;
+  }
+}
+
+/* ------------------------------------------------------------------ Remove speaker echo */
+.pv-end {
+  position: absolute;
+  top: 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-width: 92px;
+}
+.pv-end:nth-of-type(2) {
+  top: 18px;
+}
+.pv-flow {
+  position: absolute;
+  left: 58px;
+  right: 58px;
+  top: 38px;
+  height: 9px;
+}
+/* A dot's box is as wide as the way it goes, so 100% is the whole way. Its place on the way at
+   rest is --p; it starts there, goes round three times and stops there. */
+.pv-dot {
+  position: absolute;
+  inset: 0;
+  transform: translateX(calc(var(--p) * 100%));
+}
+.pv-dot i {
+  position: absolute;
+  left: -4px;
+  width: 9px;
+  height: 9px;
+  border-radius: 99px;
+  background: var(--h-coral);
+}
+.pv-dot[data-echo="true"] i {
+  background: var(--h-teal);
+}
+[data-state="true"] .pv-dot[data-echo="true"] i {
+  opacity: clamp(0, calc((0.5 - var(--p)) * 99), 1);
+}
+[data-run="true"] .pv-dot {
+  animation: pv-go 2.4s linear calc(var(--p) * -2.4s) calc(3 + var(--p));
+}
+[data-run="true"][data-state="true"] .pv-dot[data-echo="true"] i {
+  animation: pv-caught 2.4s linear calc(var(--p) * -2.4s) calc(3 + var(--p));
+}
+@keyframes pv-go {
+  from {
+    transform: none;
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes pv-caught {
+  0%,
+  44% {
+    opacity: 1;
+    transform: none;
+  }
+  50%,
+  100% {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pv * {
+    animation: none !important;
+  }
+}

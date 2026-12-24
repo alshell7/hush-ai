@@ -45,13 +45,16 @@ export function Mochi({
       width={size}
       height={size}
       className={className}
-      style={{ overflow: "visible" }}
+      // It breathes a few times when its mood changes, then rests: an animation that never
+      // ends keeps the graphics card awake all day. The whole drawing moves, which is cheap.
+      key={mood}
+      style={{ overflow: "visible", transformOrigin: "50% 90%", animation: breathe ? "h-breathe 4.2s var(--h-ease-soft) 3" : undefined }}
       aria-hidden
     >
       <defs>
         <linearGradient id={`${id}-body`} x1="0.3" y1="0" x2="0.7" y2="1">
           <stop offset="0" stopColor={ink ? "#2b2622" : "#ffffff"} />
-          <stop offset="1" stopColor={ink ? "#171412" : "#fff3ea"} />
+          <stop offset="1" stopColor={ink ? "#171412" : "#ffeadd"} />
         </linearGradient>
         <radialGradient id={`${id}-shadow`} cx="0.5" cy="0.5" r="0.5">
           <stop offset="0" stopColor="#5a3a22" stopOpacity="0.28" />
@@ -59,16 +62,14 @@ export function Mochi({
         </radialGradient>
       </defs>
       <ellipse cx="32" cy="57.5" rx="22" ry="3.2" fill={`url(#${id}-shadow)`} />
-      <g
-        style={{
-          transformBox: "fill-box",
-          transformOrigin: "50% 100%",
-          animation: breathe ? "h-breathe 4.2s var(--h-ease-soft) infinite" : undefined,
-        }}
-      >
+      <g>
         <path
           d="M4 40C4 21 16.5 8 32 8C47.5 8 60 21 60 40C60 50.5 52 56 32 56C12 56 4 50.5 4 40Z"
           fill={`url(#${id}-body)`}
+          // A soft edge, so it also has a shape on a white card.
+          stroke={ink ? undefined : "#7a4a2c"}
+          strokeOpacity={0.13}
+          strokeWidth={1}
         />
         {!ink && (
           <path
@@ -86,7 +87,7 @@ export function Mochi({
           style={{
             transformBox: "fill-box",
             transformOrigin: "50% 50%",
-            animation: mood === "awake" ? "h-blink 5.2s linear infinite" : undefined,
+            animation: mood === "awake" ? "h-blink 5.2s linear 4" : undefined,
           }}
         >
           <motion.path
@@ -117,10 +118,10 @@ export function Mochi({
       </g>
       {mood === "sleep" && (
         <g fill={ink ? "#1e1b18" : "#7b746b"} fontFamily="var(--font-sans)" fontWeight="700">
-          <text x="50" y="14" fontSize="7" style={{ animation: "h-float-z 2.8s ease-out infinite" }}>
+          <text x="50" y="14" fontSize="7" style={{ animation: breathe ? "h-float-z 2.8s ease-out 4" : undefined }}>
             z
           </text>
-          <text x="55" y="9" fontSize="5" style={{ animation: "h-float-z 2.8s ease-out 1.4s infinite" }}>
+          <text x="55" y="9" fontSize="5" style={{ animation: breathe ? "h-float-z 2.8s ease-out 1.4s 4" : undefined }}>
             z
           </text>
         </g>

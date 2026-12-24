@@ -13,7 +13,7 @@ import { VmicSetup } from "../components/VmicSetup";
 import { ENGINES, useEngineOrder, useModelDownload } from "../lib/engines";
 import { api, formatBytes, on, openUrl, type TestEvent } from "../lib/ipc";
 import { saveSettings, useApp } from "../lib/store";
-
+import { useVisible } from "../lib/time";
 const STEPS = ["welcome", "model", "microphone", "vmic", "test", "done"] as const;
 type Step = (typeof STEPS)[number];
 
@@ -100,7 +100,7 @@ function StepCard({ eyebrow, title, text, children, art }: { eyebrow: string; ti
         <div className="space-y-2">
           <div className="eyebrow">{eyebrow}</div>
           <h1 className="text-[26px] font-[660] leading-[1.08] tracking-[-0.035em] [@media(min-height:700px)]:text-[30px]">{title}</h1>
-          <p className="max-w-[440px] text-[14.5px] leading-relaxed text-ink-2">{text}</p>
+          <p className="max-w-[440px] text-[15px] leading-relaxed text-ink-2">{text}</p>
         </div>
         {children}
       </div>
@@ -121,23 +121,23 @@ function Welcome({ onNext }: { onNext: () => void }) {
   return (
     <div className="flex flex-col items-center text-center">
       <motion.div initial={{ scale: 0.6, opacity: 0, y: 20 }} animate={{ scale: 1, opacity: 1, y: 0 }} transition={{ type: "spring", stiffness: 180, damping: 14, delay: 0.05 }} className="relative">
-        <div className="absolute inset-0 -z-10 scale-150 rounded-full blur-3xl" style={{ background: "var(--h-opal)", opacity: 0.8 }} />
+        <div className="absolute inset-0 -z-10 scale-[1.7]" style={{ background: "radial-gradient(closest-side, rgba(255,214,150,.6), rgba(255,196,176,.22) 60%, transparent)" }} />
         <Mochi size={short ? 78 : 132} mood="awake" />
       </motion.div>
-      <motion.h1 initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.18, duration: 0.5 }} className={`${short ? "mt-3 text-[34px]" : "mt-6 text-[44px]"} font-[680] leading-[1.02] tracking-[-0.045em]`}>
+      <motion.h1 initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.18, duration: 0.5 }} className={`${short ? "mt-3 text-[34px]" : "mt-6 text-[44px]"} font-[680] leading-[1.04] tracking-[-0.04em]`}>
         Silence the noise.
         <br />
         <span className="opal-text">Keep your voice.</span>
       </motion.h1>
-      <motion.p initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.28, duration: 0.5 }} className={`${short ? "mt-2 text-[14px]" : "mt-4 text-[15.5px]"} max-w-[480px] leading-relaxed text-ink-2`}>
+      <motion.p initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.28, duration: 0.5 }} className={`${short ? "mt-2 text-[14px]" : "mt-4 text-[16px]"} max-w-[520px] text-balance leading-relaxed text-ink-2`}>
         Hush AI removes background noise from your microphone in real time: keyboards, fans, dogs, traffic, cafés. Every app hears only you.
       </motion.p>
       <div className={`${short ? "mt-4" : "mt-8"} grid w-full max-w-[680px] grid-cols-3 gap-3`}>
         {features.map((f, i) => (
           <motion.div key={f.title} initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.36 + i * 0.07, duration: 0.45 }} className={`tile ${short ? "p-3" : "p-4"} text-left`}>
             <f.icon size={20} className="mb-2 text-coral" />
-            <div className="text-[13.5px] font-semibold">{f.title}</div>
-            <div className="text-[12.5px] leading-snug text-muted">{f.text}</div>
+            <div className="text-[14px] font-semibold">{f.title}</div>
+            <div className="text-[13px] leading-snug text-muted">{f.text}</div>
           </motion.div>
         ))}
       </div>
@@ -199,8 +199,8 @@ function ModelStep({ onNext }: { onNext: () => void }) {
               style={{ boxShadow: active ? "inset 0 0 0 2px var(--h-ink)" : "inset 0 0 0 1px var(--h-line)" }}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[13.5px] font-semibold">{ENGINES[kind].label}</span>
-                {kind === "deepFilter" && <span className="chip h-5 text-[10.5px] text-green" style={{ background: "rgba(31,157,114,.1)" }}>Recommended</span>}
+                <span className="text-[14px] font-semibold">{ENGINES[kind].label}</span>
+                {kind === "deepFilter" && <span className="chip h-5 text-[11px] text-green" style={{ background: "rgba(31,157,114,.1)" }}>Recommended</span>}
               </div>
               <div className="mt-1 text-[12px] leading-snug text-muted">{ENGINES[kind].hint}</div>
             </button>
@@ -224,12 +224,12 @@ function ModelStep({ onNext }: { onNext: () => void }) {
             <DownloadIcon size={18} /> {model.state === "error" ? "Try again" : `Download ${formatBytes(model.size)}`}
           </button>
         )}
-        <span className="text-[12.5px] tabular-nums text-muted">
+        <span className="text-[13px] tabular-nums text-muted">
           {downloading && model.progress && `${formatBytes(model.progress.received)} of ${formatBytes(model.progress.total)} · ${formatBytes(model.progress.bytesPerSecond)}/s`}
           {done && "Downloaded and verified"}
         </span>
       </div>
-      {model.state === "error" && <div className="rounded-2xl bg-[#fdecea] px-3 py-2 text-[12.5px] text-red">{model.error}</div>}
+      {model.state === "error" && <div className="rounded-2xl bg-[#fdecea] px-3 py-2 text-[13px] text-red">{model.error}</div>}
     </StepCard>
   );
 }
@@ -258,7 +258,7 @@ function ProgressRing({ fraction, state, size }: { fraction: number; state: stri
         ) : (
           <motion.div key="pct" className="text-center">
             <div className="text-[30px] font-[650] tabular-nums tracking-[-0.03em]">{Math.round(fraction * 100)}%</div>
-            <div className="text-[11.5px] text-muted">{state === "downloading" ? "downloading" : formatBytes(size)}</div>
+            <div className="text-[12px] text-muted">{state === "downloading" ? "downloading" : formatBytes(size)}</div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -275,8 +275,10 @@ function MicrophoneStep({ onNext }: { onNext: () => void }) {
   const [failed, setFailed] = useState("");
   const heard = useRef(0);
   const [speaking, setSpeaking] = useState(false);
+  const visible = useVisible();
 
   useEffect(() => {
+    if (!visible) return;
     const a = on("mic-level", (v) => {
       setLevel(v);
       if (v > 0.08) heard.current = Date.now();
@@ -289,7 +291,7 @@ function MicrophoneStep({ onNext }: { onNext: () => void }) {
       b.then((fn) => fn());
       api.micMonitor(false);
     };
-  }, [settings.input]);
+  }, [settings.input, visible]);
 
   return (
     <StepCard
@@ -317,7 +319,7 @@ function MicrophoneStep({ onNext }: { onNext: () => void }) {
       <div className="rounded-2xl bg-white/70 p-3" style={{ boxShadow: "inset 0 0 0 1px var(--h-line)" }}>
         <MicLevel level={level} />
       </div>
-      {failed && <div className="rounded-2xl bg-[#fdecea] px-3 py-2 text-[12.5px] text-red">This microphone cannot be opened. Choose another one. ({failed.split("\n")[0]})</div>}
+      {failed && <div className="rounded-2xl bg-[#fdecea] px-3 py-2 text-[13px] text-red">This microphone cannot be opened. Choose another one. ({failed.split("\n")[0]})</div>}
       <button className="btn btn-primary group" onClick={onNext}>
         Sounds good <ArrowRightIcon size={18} />
       </button>
@@ -423,7 +425,7 @@ function TestStep({ onNext }: { onNext: () => void }) {
           </button>
         </div>
       </div>
-      {error && <div className="rounded-2xl bg-[#fdecea] px-3 py-2 text-[12.5px] text-red">{error.split("\n")[0]}</div>}
+      {error && <div className="rounded-2xl bg-[#fdecea] px-3 py-2 text-[13px] text-red">{error.split("\n")[0]}</div>}
       <div className="flex items-center gap-3">
         {result ? (
           <button className="btn btn-primary group" onClick={onNext}>
@@ -474,7 +476,7 @@ function DoneStep() {
           <h1 className="text-[30px] font-[660] leading-[1.08] tracking-[-0.035em]">
             Choose <span className="opal-text">Hush AI Microphone</span> in your apps
           </h1>
-          <p className="max-w-[420px] text-[14.5px] leading-relaxed text-ink-2">
+          <p className="max-w-[420px] text-[15px] leading-relaxed text-ink-2">
             In Zoom, Meet, Teams, Discord or OBS, open the audio settings and pick Hush AI Microphone. Hush keeps running in the {navigator.userAgent.includes("Mac") ? "menu bar" : "tray"}, so it is always ready.
           </p>
         </div>

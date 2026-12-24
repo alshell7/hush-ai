@@ -1,8 +1,8 @@
 // The main switch: the mascot inside a ring. Asleep when off, happy when on; it squishes
-// a little with your voice. The opal ring turns slowly only while Hush is on.
+// a little with your voice. The opal ring turns while Hush starts, and settles when it is on.
 import { motion, AnimatePresence } from "motion/react";
 import { useRef } from "react";
-import type { EngineStatus } from "../lib/ipc";
+import type { Shown } from "../lib/status";
 import { Mochi } from "./Mochi";
 import { toDisplay, useMeters } from "./Meters";
 
@@ -11,11 +11,11 @@ export function PowerHero({
   onToggle,
   size = 168,
 }: {
-  status: EngineStatus;
+  status: Shown;
   onToggle: () => void;
   size?: number;
 }) {
-  const on = status === "on";
+  const on = status === "on" || status === "ready";
   const starting = status === "starting";
   const error = status === "error";
   const squish = useRef<HTMLDivElement>(null);
@@ -43,7 +43,7 @@ export function PowerHero({
         style={{
           background: "var(--h-opal-conic)",
           opacity: on || starting ? 1 : 0,
-          animation: on ? "h-spin 9s linear infinite" : starting ? "h-spin 1.4s linear infinite" : undefined,
+          animation: on ? "h-spin 1.6s var(--h-ease) 1" : starting ? "h-spin 1.4s linear infinite" : undefined,
           WebkitMask: "radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3.5px))",
           mask: "radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3.5px))",
         }}

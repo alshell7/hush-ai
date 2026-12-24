@@ -15,6 +15,7 @@ pub struct TrayItems {
     toggle: CheckMenuItem<Wry>,
     translate: CheckMenuItem<Wry>,
     listen: CheckMenuItem<Wry>,
+    record: CheckMenuItem<Wry>,
     /// When the widget last hid because it lost focus. A click on the icon right after
     /// that must not show it again.
     hidden_at: Mutex<Option<Instant>>,
@@ -83,8 +84,8 @@ pub fn follow_theme(app: &AppHandle) {
                 let now = light_taskbar();
                 if now != light {
                     light = now;
-                    let status = app.state::<Arc<Engine>>().state().status;
-                    update(&app, status);
+                    let shown = app.state::<Arc<Engine>>().state().shown();
+                    update_later(&app, shown);
                 }
             }
         });
@@ -115,6 +116,14 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         false,
         None::<&str>,
     )?;
+    let record = CheckMenuItem::with_id(
+        app,
+        "record",
+        "Record this meeting",
+        true,
+        false,
+        None::<&str>,
+    )?;
     let open = MenuItem::with_id(app, "open", "Open Hush AI", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Hush AI", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -123,6 +132,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             &toggle,
             &translate,
             &listen,
+            &record,
             &open,
             &PredefinedMenuItem::separator(app)?,
             &quit,
@@ -136,7 +146,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "toggle" => {
-                let on = app.state::<Arc<Engine>>().state().status != Status::Off;
+                // The setting, not the session: a pass-through session runs while it is off.
+                let on = app.state::<crate::AppState>().settings().enabled;
                 crate::set_enabled(app, !on);
             }
             "translate" => {
@@ -149,6 +160,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
                 let on = translator.is_on(crate::conversation::Side::Them);
                 crate::set_translate(app, crate::conversation::Side::Them, !on);
             }
+            "record" => crate::toggle_recording(app),
             "open" => crate::show_main(app),
             "quit" => app.exit(0),
             _ => {}
@@ -181,13 +193,21 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         toggle,
         translate,
         listen,
+        record,
         hidden_at: Mutex::new(None),
     });
     Ok(())
 }
 
-/// Show the state in the icon, its tooltip and the menu.
-pub fn update(app: &AppHandle, status: Status) {
+/// Show the state in the tray, from any thread, without waiting for the main thread: tray and
+/// menu calls from other threads block until it has time for them.
+pub fn update_later(app: &AppHandle, status: Status) {
+    let target = app.clone();
+    let _ = app.run_on_main_thread(move || update(&target, status));
+}
+
+/// Show the state in the icon, its tooltip and the menu. On the main thread.
+fn update(app: &AppHandle, status: Status) {
     let on = matches!(status, Status::On | Status::Starting);
     if let Some(tray) = app.tray_by_id(TRAY) {
         let _ = tray.set_icon(Some(icon(on)));
@@ -200,16 +220,29 @@ pub fn update(app: &AppHandle, status: Status) {
         }));
     }
     if let Some(items) = app.try_state::<TrayItems>() {
-        let _ = items.toggle.set_checked(status != Status::Off);
+        let on = app.state::<crate::AppState>().settings().enabled;
+        let _ = items.toggle.set_checked(on);
     }
 }
 
-/// Show which directions of Live Translate are on in the tray menu.
+/// Show which directions of Live Translate are on in the tray menu, from any thread.
 pub fn update_translate(app: &AppHandle, me: bool, them: bool) {
-    if let Some(items) = app.try_state::<TrayItems>() {
-        let _ = items.translate.set_checked(me);
-        let _ = items.listen.set_checked(them);
-    }
+    let target = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(items) = target.try_state::<TrayItems>() {
+            let _ = items.translate.set_checked(me);
+            let _ = items.listen.set_checked(them);
+        }
+    });
+}
+
+pub fn update_recording(app: &AppHandle, on: bool) {
+    let target = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(items) = target.try_state::<TrayItems>() {
+            let _ = items.record.set_checked(on);
+        }
+    });
 }
 
 /// Show the widget at the tray icon with a hint, the first time the main window closes.
@@ -266,7 +299,7 @@ pub fn fit_widget(app: &AppHandle, height: f64) {
 /// The widget lost focus: hide it.
 pub fn widget_blurred(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("widget") {
-        let _ = window.hide();
+        crate::windows::hide(&window);
     }
     if let Some(items) = app.try_state::<TrayItems>() {
         *items.hidden_at.lock().unwrap() = Some(Instant::now());
@@ -280,7 +313,7 @@ fn toggle_widget(app: &AppHandle, rect: Rect) {
         return;
     };
     if window.is_visible().unwrap_or(false) {
-        let _ = window.hide();
+        crate::windows::hide(&window);
         return;
     }
     if let Some(items) = app.try_state::<TrayItems>() {
@@ -320,6 +353,6 @@ fn toggle_widget(app: &AppHandle, rect: Rect) {
         y = y.clamp(top + gap, (bottom - height - gap).max(top));
     }
     let _ = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
-    let _ = window.show();
+    crate::windows::show(&window);
     let _ = window.set_focus();
 }

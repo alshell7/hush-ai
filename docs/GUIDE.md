@@ -61,9 +61,18 @@ own list.
   the window (Windows). Right-click for the menu.
 - **Noise cancellation off** does not silence you: Hush AI Microphone passes your voice through
   as it is, so apps keep hearing you and you never have to switch microphones.
-- **Closing the window** keeps Hush running in the tray. Use **Quit** to stop it. When Hush
-  is not running, Hush AI Microphone is silent.
-- **Open at login** (Settings) starts Hush in the tray when you log in.
+- **Leave Hush running, turned on.** It opens your microphone only while an app uses Hush AI
+  Microphone, and closes it about 4 seconds after. Between calls the microphone light is off
+  and Hush uses almost no power. To keep it open all the time, turn off Settings › Audio ›
+  **Microphone only when needed**.
+- **Open at login** (Settings, recommended) starts Hush in the tray when you log in, so it is
+  ready for every call without you.
+- **Closing the window** keeps Hush running in the tray. Use **Quit** to stop it. On a Mac,
+  quitting gives your calls back to the Mac's own microphone and speakers. On Windows, VB-CABLE
+  stays visible: Hush AI Microphone is silent until Hush runs again.
+- **Speaker echo.** Laptop speakers play into the microphone, so callers hear themselves.
+  Hush removes that from your voice during calls (Settings › Audio › **Remove speaker echo**).
+  Headphones avoid it altogether.
 
 ### Voice model
 
@@ -148,11 +157,65 @@ what to do.
 address is a secret link to your calendar: Hush keeps it only in its settings folder and
 never writes it to logs. If it leaks, reset it in Google Calendar and connect again.
 
+## Record a meeting
+
+Press **Record** on the Live or Meetings tab, in the notch, the tray widget or the tray menu.
+Hush records your cleaned voice on one side and theirs on the other, in any meeting app. An
+hour is about 15 MB. **You** and **Them** get a tick when Hush hears each side.
+
+**Tell the others first.** In many places everyone on a call must know, and agree.
+
+- **macOS:** Hush hears the others only when your call plays through **Hush AI Speaker**.
+- **Windows and Linux:** Hush hears what your speakers play, so mute other sounds.
+
+Find everything under **Meetings › Recordings**: play it (both voices in both ears, up to 2×),
+rename, star, save as a file, or delete.
+
+### Transcript and notes
+
+Hush sends only the speech to **Google** (Gemini Transcribe 1, about $0.30 an hour) or
+**OpenAI** (GPT Transcribe, about $0.27 an hour) with your own API key. Because your voices are
+on separate sides, it knows what you said and what they said. Everyone else on the call is
+**Them**.
+
+**Make notes** then runs a prompt on the transcript. The notes usually cost less than a cent.
+
+| Prompt | What you get |
+| --- | --- |
+| Meeting notes (default) | Summary, decisions, next steps, open questions |
+| Action items | Who does what, by when |
+| Follow-up email | Ready to send |
+| Sales call | Needs, objections, chance to close |
+| Interview | Evidence for and against |
+| 1:1 | Mood, blockers, promises |
+| Customer feedback | Problems and wishes, with quotes |
+| Between the lines | What was meant but not said |
+
+**Write your own** under Insight prompts, or copy one of these and change it. Say what you
+want; Hush adds the rules for being short, factual and exact. Notes can be wrong: check names
+and numbers against the transcript, where a click on a line plays it.
+
+### Options
+
+Meetings › Recordings › the sliders button, or Settings › **Meeting recordings**:
+
+| Setting | What it does |
+| --- | --- |
+| Record by itself: Off, Meetings, Every call | Starts 3 seconds into a call, stops 15 seconds after it. **Meetings** means calls during a meeting in your calendar. |
+| Do both after each recording | Makes the transcript and your default insight when you hang up |
+| Insight model: Quick, Strong | Gemini 3.5 Flash-Lite or 3.8 Flash; GPT-6 Luna or 6.2 Sol |
+| Insight prompts | Your default, and your own prompts |
+| Keep recordings | Always, or 90, 30 or 7 days. Starred ones always stay. |
+
+**For one meeting:** press the sliders on a meeting under **Upcoming**. Choose whether Hush
+always or never records it, and its own prompt. It counts every time the meeting repeats.
+
 ## Talk: Live Translate both ways (Preview)
 
 Talk with anyone in their language. They hear you in theirs through Hush AI Microphone; you
-read them in yours, and can hear them translated too. Hush uses Google's **Gemini 3.5 Live
-Translate** model with your own API key.
+read them in yours, and can hear them translated too. Hush uses Google's **Gemini 4 Live
+Translate** model with your own API key. Settings › Live Translate has other models, and
+**Change** for the key.
 
 1. On the **Talk** tab, press **Add your key**. Hush opens Google AI Studio.
 2. Press **Create API key** and copy it. Back in Hush, it is noticed, checked with Google and
@@ -233,9 +296,9 @@ notch).
 
 - **Idle:** a sliver. It costs nothing to keep.
 - **In a call** (noise cancellation on and a meeting, their voice playing, or Live Translate
-  on): it shows your level and what is happening, with a softly turning rim.
+  on): it shows your level and what is happening, and a red dot with the time while you record.
 - **Point at it** (or click the tray icon) and it opens: noise cancellation, Live Translate,
-  their voice, both sides' captions and your next meeting with **Join**.
+  their voice, **Record**, both sides' captions and your next meeting with **Join**.
 
 Clicks pass through everywhere except the island. Prefer the tray widget? Settings › Quick
 controls › **Show Hush as** › **Tray widget**. **Hide from screen sharing** keeps Hush's
@@ -245,7 +308,11 @@ windows and the notch out of screenshots, screen sharing and recordings (Windows
 
 | Problem | Fix |
 | --- | --- |
-| Apps hear nothing | Check that Hush is **On** and the app uses **Hush AI Microphone**. |
+| Apps hear nothing | Check that Hush is running and the app uses **Hush AI Microphone**. |
+| The microphone light stays on | Another app may use it. In Hush, check that Settings › Audio › **Microphone only when needed** is on. |
+| macOS: the volume keys do not change Hush AI Speaker | Settings › Hush AI Microphone › run setup once more: it installs the newer driver (needs your password). |
+| A recording has only my voice | macOS: choose **Hush AI Speaker** as the speaker in the meeting app. Windows: check **Play their voice on** under Their voice. |
+| Callers hear themselves | Keep **Remove speaker echo** on, turn the speakers down a little, or use headphones. |
 | My voice sounds robotic or cut | Choose **Efficient**, or **Light** with RE-USE. Close heavy programs. On Windows, keep **Audio priority** on. |
 | "Your microphone is not available" | Reconnect it or choose another. Hush retries on its own. |
 | Windows: Hush AI Microphone missing after a VB-CABLE update | Open Hush › Set up › **Rename** again. |
@@ -275,5 +342,7 @@ windows and the notch out of screenshots, screen sharing and recordings (Windows
 Noise cancellation and Studio run only on your computer. Hush connects to the internet to
 download a model (Hugging Face, or the model's original source as a fallback), to check for
 updates (GitHub), to read your calendar's iCal address if you connect one (Google), and to
-send voices to Google while **Live Translate** is on (yours, theirs, or both, as you chose). It sends no usage data and no
-crash reports, and it has no servers of its own.
+send voices to Google while **Live Translate** is on (yours, theirs, or both, as you chose).
+Recordings stay in Hush's data folder. Hush sends a recording's speech and transcript to Google
+or OpenAI only when you ask for a transcript or notes, or turned on **Do both after each
+recording**. It sends no usage data and no crash reports, and it has no servers of its own.

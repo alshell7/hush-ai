@@ -26,7 +26,39 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager};
 use tungstenite::{stream::MaybeTlsStream, Message, WebSocket};
 
-pub const MODEL: &str = "gemini-3.5-live-translate-preview";
+/// Google's models made for live translation, best first. Any other model ID can be typed in:
+/// Google releases new ones more often than Hush.
+pub const MODELS: &[Model] = &[
+    Model {
+        id: "gemini-4-live-translate",
+        name: "Gemini 4 Live Translate",
+        note: "Newest. Google recommends it",
+    },
+    Model {
+        id: "gemini-3.5-live-translate-preview",
+        name: "Gemini 3.5 Live Translate",
+        note: "Preview of the older model",
+    },
+];
+pub const DEFAULT_MODEL: &str = MODELS[0].id;
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Model {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub note: &'static str,
+}
+
+/// A model ID as Google writes it, from what the user typed or pasted.
+pub fn model_id(text: &str) -> Option<String> {
+    let id = text.trim().trim_start_matches("models/").to_lowercase();
+    let valid = (3..=80).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
+    valid.then_some(id)
+}
+
 const ENDPOINT: &str = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 /// Gemini takes 16 kHz and answers at 24 kHz, both 16-bit mono PCM.
 const SEND_RATE: u32 = 16_000;
@@ -245,8 +277,13 @@ impl Translator {
         if key.len() < 20 || key.contains(char::is_whitespace) {
             return Err(eyre!("This does not look like a Gemini API key."));
         }
-        let target = app.state::<crate::AppState>().settings().translate_to;
-        Session::open(&key, &target, None)?;
+        let settings = app.state::<crate::AppState>().settings();
+        Session::open(
+            &key,
+            &settings.translate_model,
+            &settings.translate_to,
+            None,
+        )?;
         std::fs::create_dir_all(self.path.parent().unwrap_or(&self.path))?;
         let temporary = self.path.with_extension("json.tmp");
         std::fs::write(
@@ -259,6 +296,16 @@ impl Translator {
         self.inner.lock().unwrap().key = Some(key);
         self.publish(app);
         Ok(self.info())
+    }
+
+    /// Check a model with a short session (when there is a key), before it is used.
+    pub fn check_model(&self, app: &AppHandle, model: &str) -> Result<String> {
+        let id = model_id(model).ok_or_else(|| eyre!("This does not look like a model ID."))?;
+        if let Some(key) = self.key() {
+            let target = app.state::<crate::AppState>().settings().translate_to;
+            Session::open(&key, &id, &target, None)?;
+        }
+        Ok(id)
     }
 
     pub fn remove_key(&self, app: &AppHandle) -> TranslateInfo {
@@ -451,6 +498,13 @@ fn friendly(error: &str) -> String {
         || lower.contains("403")
     {
         "Google did not accept this API key.".into()
+    } else if lower.contains("is not found")
+        || lower.contains("not supported for bidigeneratecontent")
+        || lower.contains("translationconfig")
+        || lower.contains("translation_config")
+    {
+        "This Gemini model cannot translate live, or your key cannot use it. Choose another one in Settings."
+            .into()
     } else if lower.contains("quota")
         || lower.contains("resource_exhausted")
         || lower.contains("429")
@@ -470,13 +524,13 @@ fn friendly(error: &str) -> String {
 
 impl Session {
     /// Connect, send the setup and wait for Google to accept it.
-    pub fn open(key: &str, target: &str, resume: Option<&str>) -> Result<Self> {
+    pub fn open(key: &str, model: &str, target: &str, resume: Option<&str>) -> Result<Self> {
         let url = format!("{ENDPOINT}?key={key}");
         let (mut socket, _) = tungstenite::connect(url.as_str())
             .map_err(|e| eyre!(friendly(&e.to_string().replace(key, "<key>"))))?;
         let mut setup = json!({
             "setup": {
-                "model": format!("models/{MODEL}"),
+                "model": format!("models/{model}"),
                 // Transcripts are setup fields here, not generationConfig as Google's guide shows.
                 "inputAudioTranscription": {},
                 "outputAudioTranscription": {},
@@ -711,7 +765,7 @@ pub fn tap(active: Arc<AtomicBool>) -> (Tap, Link) {
 pub fn run(app: AppHandle, mut link: Link, stop: Arc<AtomicBool>, side: Side) {
     let translator = app.state::<Arc<Translator>>().inner().clone();
     let active = translator.flag(side);
-    let mut session: Option<(Session, String)> = None;
+    let mut session: Option<(Session, String, String)> = None;
     let mut resume: Option<String> = None;
     let mut retry_at = Instant::now();
     let mut failures = 0u32;
@@ -737,12 +791,17 @@ pub fn run(app: AppHandle, mut link: Link, stop: Arc<AtomicBool>, side: Side) {
             }
             while link.clean.pop().is_ok() {}
             pending.clear();
-            thread::sleep(Duration::from_millis(30));
+            thread::sleep(Duration::from_millis(100));
             continue;
         }
-        let (_, target) = languages(&app.state::<crate::AppState>().settings(), side);
-        // A new target language needs a new session.
-        if session.as_ref().is_some_and(|(_, t)| *t != target) {
+        let settings = app.state::<crate::AppState>().settings();
+        let (_, target) = languages(&settings, side);
+        let model = settings.translate_model;
+        // A new target language or model needs a new session.
+        if session
+            .as_ref()
+            .is_some_and(|(_, t, m)| *t != target || *m != model)
+        {
             session = None;
             resume = None;
         }
@@ -757,10 +816,10 @@ pub fn run(app: AppHandle, mut link: Link, stop: Arc<AtomicBool>, side: Side) {
                 translator.set_on(&app, side, false);
                 continue;
             };
-            match Session::open(&key, &target, resume.as_deref()) {
+            match Session::open(&key, &model, &target, resume.as_deref()) {
                 Ok(opened) => {
                     failures = 0;
-                    session = Some((opened, target.clone()));
+                    session = Some((opened, target.clone(), model.clone()));
                     translator.status(&app, side, Status::On, None);
                 }
                 Err(error) => {
@@ -774,7 +833,7 @@ pub fn run(app: AppHandle, mut link: Link, stop: Arc<AtomicBool>, side: Side) {
                 }
             }
         }
-        let Some((live, _)) = session.as_mut() else {
+        let Some((live, ..)) = session.as_mut() else {
             continue;
         };
         let mut broken = None;
@@ -853,6 +912,47 @@ mod tests {
         assert!(parse(r#"{"goAway":{"timeLeft":"10s"}}"#).go_away);
     }
 
+    #[test]
+    fn model_ids_are_cleaned_and_checked() {
+        assert_eq!(
+            model_id(" models/Gemini-4-Live-Translate\n").as_deref(),
+            Some("gemini-4-live-translate")
+        );
+        assert_eq!(model_id("gemini 4"), None);
+        assert_eq!(model_id("https://example.com/x"), None);
+        assert_eq!(model_id(""), None);
+        for model in MODELS {
+            assert_eq!(model_id(model.id).as_deref(), Some(model.id));
+        }
+    }
+
+    /// Google accepts Hush's session setup for every model Hush offers, and names a model it
+    /// does not know in words people understand.
+    #[test]
+    #[ignore]
+    fn gemini_accepts_every_offered_model() {
+        let Ok(key) = std::env::var("HUSH_TEST_GEMINI_KEY") else {
+            return;
+        };
+        for model in MODELS {
+            let result = Session::open(&key, model.id, "es", None);
+            println!("{}: {:?}", model.id, result.as_ref().err());
+            assert!(result.is_ok(), "{}", model.id);
+        }
+        let error = Session::open(&key, "gemini-0-no-such-model", "es", None).err();
+        println!("unknown model: {error:?}");
+        assert!(error.is_some_and(|e| e.to_string().contains("Choose another one")));
+        let error = Session::open(
+            "AIzaSy-not-a-real-key-only-for-this-test",
+            DEFAULT_MODEL,
+            "es",
+            None,
+        )
+        .err();
+        println!("wrong key: {error:?}");
+        assert!(error.is_some_and(|e| e.to_string().contains("did not accept")));
+    }
+
     /// `HUSH_TEST_GEMINI_KEY=… HUSH_TEST_SPEECH=<16 kHz wav> cargo test -p hush-ai gemini_translates -- --ignored --nocapture`
     /// streams a recording to Gemini in real time and writes the translation next to it.
     #[test]
@@ -872,8 +972,9 @@ mod tests {
             .collect();
         let samples = hush_core::resample::mono(&input, rate, SEND_RATE).unwrap();
         let started = Instant::now();
-        let mut session = Session::open(&key, "es", None).expect("setup");
-        println!("setup complete in {:?}", started.elapsed());
+        let model = std::env::var("HUSH_TEST_GEMINI_MODEL").unwrap_or(DEFAULT_MODEL.into());
+        let mut session = Session::open(&key, &model, "es", None).expect("setup");
+        println!("{model}: setup complete in {:?}", started.elapsed());
         let (mut heard, mut said, mut audio) = (String::new(), String::new(), Vec::new());
         let mut first_audio = None;
         let silence = vec![0.0; SEND_RATE as usize * 4];

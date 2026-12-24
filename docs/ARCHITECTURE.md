@@ -107,6 +107,35 @@ The translator joins the captions of one phrase (until a 2.5-second pause) into 
 both languages and hands it to the conversations (see Conversations), unless the user turned
 them off. Their voice works the same way through the listener's tap.
 
+### Microphone on demand
+
+The engine is an actor on its own thread (`hush-engine`), so a command from the interface never
+waits for audio work. `audio/endpoints.rs` watches whether an app uses Hush AI Microphone (the
+audio sessions on its endpoint on Windows; the clients of the device on macOS). The engine opens
+the real microphone when one does, and closes it about 4 seconds after the last one stops. The
+model stays loaded, so a start takes milliseconds. A recording also keeps the microphone open.
+
+### Speaker echo
+
+`audio/echo.rs` wraps the voice model with an echo canceller (WebRTC's AEC3, through the
+[`sonora`](https://crates.io/crates/sonora) port). Its reference is what the speakers play: the
+loopback of the real output on Windows and Linux, the listener's own playback on macOS. It runs
+before the voice model, only during calls. `audio/bus.rs` carries that sound, and both voices
+for recordings, between threads at 48 kHz, placed by absolute position, so a pause or a late
+packet never shifts one side against the other.
+
+## Recordings
+
+- `recorder.rs` keeps one thread that starts and stops recordings, by hand or by the rules for
+  a meeting. It writes a stereo Ogg Opus file (you left, they right, 40 kbit/s) as it goes, so a
+  crash loses at most the last second. Each recording has a folder:
+  `recordings/<id>/{audio.ogg, recording.json, transcript.json, insights.json}`.
+- `transcribe.rs` finds the speech on each side, packs it without the silence, sends it to
+  Google or OpenAI, and puts the lines back at their real times.
+- `insights.rs` holds the presets and shared rules, and sends the transcript in a short form.
+  The rules and transcript come first and the task last, so a second prompt on the same call can
+  reuse the service's cache.
+
 ## Their voice: the listener
 
 `listen.rs` keeps one thread that owns the streams for the other side's voice (cpal streams
@@ -174,7 +203,8 @@ flowchart TB
   every 15 seconds, while noise cancellation is on. A missing microphone falls back to the
   system default and says so.
 - **Low idle cost.** Meters stop when no window shows them. Animations are CSS transforms
-  and stop when the window is hidden. The window has no work to do while you are in a call.
+  and stop when the window is hidden. On Windows, hidden windows are also set invisible for
+  WebView2, which otherwise keeps drawing them.
 - **The models** are downloaded once, hashed while they download and kept only when the
   SHA-256 matches. DeepFilterNet 3 (8 MB) comes from the Hugging Face mirror, then the
   DeepFilterNet repository at tag v0.5.6. RE-USE (54 MB) comes from the Hugging Face mirror, then
