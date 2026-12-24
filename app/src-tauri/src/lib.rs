@@ -996,7 +996,12 @@ fn selftest_report(app: AppHandle, line: String) {
 mod defaults {
     use super::*;
     use audio::endpoints;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
+
+    /// Set before Hush gives the defaults back. From then on they are not Hush's, and
+    /// [`restore`] must not take that for the user's choice while the app finishes.
+    static LEAVING: AtomicBool = AtomicBool::new(false);
 
     fn remember(app: &AppHandle, microphone: bool, speaker: bool) {
         let state = app.state::<AppState>();
@@ -1010,6 +1015,7 @@ mod defaults {
     }
 
     pub fn release(app: &AppHandle) {
+        LEAVING.store(true, Ordering::SeqCst);
         let settings = app.state::<AppState>().settings();
         let (microphone, speaker) = endpoints::release_defaults(
             settings.input.as_deref(),
@@ -1039,7 +1045,12 @@ mod defaults {
                     endpoints::default_name(input).is_some_and(|name| name.starts_with("Hush AI"))
                 };
                 loop {
-                    remember(&app, own(true), own(false));
+                    let (microphone, speaker) = (own(true), own(false));
+                    // Looked at after the defaults: `release` sets it before it changes them.
+                    if LEAVING.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    remember(&app, microphone, speaker);
                     std::thread::sleep(Duration::from_secs(20));
                 }
             });
